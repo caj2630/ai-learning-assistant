@@ -1,0 +1,61 @@
+"""Application configuration, loaded from environment variables."""
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_env: str = "development"
+
+    # Required: fail fast at startup when missing.
+    database_url: str = Field(..., description="SQLAlchemy database URL")
+    secret_key: str = Field(..., min_length=16)
+
+    session_cookie_name: str = "ala_session"
+    session_ttl_days: int = 30
+    cookie_secure: bool = False
+    cookie_samesite: str = "lax"
+
+    frontend_base_url: str = "http://localhost:5173"
+    cors_origins: str = "http://localhost:5173"
+
+    password_reset_ttl_minutes: int = 30
+
+    llm_base_url: str = "https://api.deepseek.com/v1"
+    llm_api_key: str = ""
+    llm_plan_model: str = "deepseek-chat"
+    llm_reco_model: str = "deepseek-chat"
+    llm_timeout_seconds: float = 30.0
+
+    email_provider: str = "console"
+    resend_api_key: str = ""
+    email_from: str = "no-reply@example.com"
+
+    rate_limit_default: str = "120/minute"
+    rate_limit_auth: str = "10/minute"
+
+    enable_scheduler: bool = False
+
+    sentry_dsn: str = ""
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def is_sqlite(self) -> bool:
+        return self.database_url.startswith("sqlite")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

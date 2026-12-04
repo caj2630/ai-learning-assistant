@@ -1,0 +1,97 @@
+"""Shared pytest fixtures. Environment must be set before importing the app."""
+
+import os
+import tempfile
+
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{tempfile.mkdtemp()}/test.db")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-0123456789")
+os.environ.setdefault("CORS_ORIGINS", "http://localhost:5173")
+os.environ.setdefault("RATE_LIMIT_AUTH", "5/minute")
+os.environ.setdefault("COOKIE_SECURE", "false")
+os.environ.setdefault("LLM_API_KEY", "")
+
+import pytest  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.db import Base, engine  # noqa: E402
+from app.emailer import EmailSender, get_email_sender  # noqa: E402
+from app.limiter import limiter  # noqa: E402
+from app.main import app  # noqa: E402
+from app.schemas import DraftChapter, DraftSubject, DraftTask, PlanDraft  # noqa: E402
+from app.services.llm import LLMError, get_llm_client  # noqa: E402
+
+
+class RecordingEmailSender(EmailSender):
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    def send(self, to: str, subject: str, text: str) -> None:
+        self.sent.append({"to": to, "subject": subject, "text": text})
+
+
+class FakeLLM:
+    def __init__(self) -> None:
+        self.fail = False
+        self.plan = PlanDraft(
+            subjects=[DraftSubject(name="数学", chapters=[DraftChapter(name="第一章")])],
+            tasks=[
+                DraftTask(
+                    subject="数学",
+                    chapter="第一章",
+                    phase="基础",
+                    day_offset=0,
+                    title="学习第一章",
+                    est_minutes=30,
+                )
+            ],
+        )
+
+    def generate_plan(self, exam_context: dict) -> PlanDraft:
+        if self.fail:
+            raise LLMError("模拟失败")
+        return self.plan
+
+    def generate_reasons(self, tasks: list[dict]) -> dict[int, str]:
+        if self.fail:
+            raise LLMError("模拟失败")
+        return {int(t["task_id"]): "按计划推进即可" for t in tasks}
+
+
+class BoomLLM(FakeLLM):
+    def generate_plan(self, exam_context: dict) -> PlanDraft:
+        raise LLMError("模拟失败")
+
+    def generate_reasons(self, tasks: list[dict]) -> dict[int, str]:
+        raise LLMError("模拟失败")
+
+
+@pytest.fixture(autouse=True)
+def fresh_db():
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    reset = getattr(limiter, "reset", None)
+    if callable(reset):
+        reset()
+    yield
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def email_recorder():
+    sender = RecordingEmailSender()
+    app.dependency_overrides[get_email_sender] = lambda: sender
+    yield sender
+    app.dependency_overrides.pop(get_email_sender, None)
+
+
+@pytest.fixture
+def fake_llm():
+    holder = {"client": FakeLLM()}
+    app.dependency_overrides[get_llm_client] = lambda: holder["client"]
+    yield holder
+    app.dependency_overrides.pop(get_llm_client, None)

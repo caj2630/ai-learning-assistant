@@ -1,0 +1,277 @@
+"""Pydantic request/response schemas."""
+
+from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+class RegisterIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def _strength(cls, value: str) -> str:
+        if not any(c.isalpha() for c in value) or not any(c.isdigit() for c in value):
+            raise ValueError("密码需同时包含字母和数字")
+        return value
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=128)
+
+
+class PasswordForgotIn(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetIn(BaseModel):
+    token: str = Field(min_length=10)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _strength(cls, value: str) -> str:
+        if not any(c.isalpha() for c in value) or not any(c.isdigit() for c in value):
+            raise ValueError("密码需同时包含字母和数字")
+        return value
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: EmailStr
+    timezone: str
+
+
+# ---------------------------------------------------------------------------
+# Study plan
+# ---------------------------------------------------------------------------
+class ExamIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    exam_date: date
+    daily_minutes: int = Field(default=60, gt=0, le=1440)
+
+
+class ExamOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    exam_date: date
+    daily_minutes: int
+    created_at: datetime
+
+
+class SubjectIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    position: int = 0
+
+
+class ChapterIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    position: int = 0
+
+
+class ChapterOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    subject_id: int
+    name: str
+    position: int
+
+
+class SubjectOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    exam_id: int
+    name: str
+    position: int
+    chapters: list[ChapterOut] = []
+
+
+class ExamDetailOut(ExamOut):
+    subjects: list[SubjectOut] = []
+
+
+class PlanTaskIn(BaseModel):
+    subject_id: int | None = None
+    chapter_id: int | None = None
+    phase: str = Field(default="基础", max_length=20)
+    scheduled_date: date
+    title: str = Field(min_length=1, max_length=300)
+    est_minutes: int = Field(default=30, gt=0, le=1440)
+    position: int = 0
+
+
+class PlanTaskUpdate(BaseModel):
+    subject_id: int | None = None
+    chapter_id: int | None = None
+    phase: str | None = Field(default=None, max_length=20)
+    scheduled_date: date | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    est_minutes: int | None = Field(default=None, gt=0, le=1440)
+    position: int | None = None
+    status: str | None = None
+
+
+class PlanTaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    exam_id: int
+    subject_id: int | None
+    chapter_id: int | None
+    phase: str
+    scheduled_date: date
+    title: str
+    est_minutes: int
+    status: str
+    position: int
+    skip_count: int
+
+
+class PlanOut(BaseModel):
+    exam_id: int
+    tasks: list[PlanTaskOut]
+
+
+class DraftChapter(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class DraftSubject(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    chapters: list[DraftChapter] = []
+
+
+class DraftTask(BaseModel):
+    subject: str = Field(min_length=1, max_length=200)
+    chapter: str | None = Field(default=None, max_length=200)
+    phase: str = Field(default="基础", max_length=20)
+    day_offset: int = Field(default=0, ge=0, le=3650)
+    title: str = Field(min_length=1, max_length=300)
+    est_minutes: int = Field(default=30, gt=0, le=1440)
+
+
+class PlanDraft(BaseModel):
+    subjects: list[DraftSubject]
+    tasks: list[DraftTask]
+
+    @model_validator(mode="after")
+    def _non_empty(self) -> "PlanDraft":
+        if not self.subjects:
+            raise ValueError("计划至少需要一个科目")
+        if not self.tasks:
+            raise ValueError("计划至少需要一个任务")
+        known = {s.name for s in self.subjects}
+        for task in self.tasks:
+            if task.subject not in known:
+                raise ValueError(f"任务引用了未知科目：{task.subject}")
+        return self
+
+
+class PlanGenerateOut(BaseModel):
+    draft: PlanDraft
+
+
+class RescheduleChange(BaseModel):
+    task_id: int
+    scheduled_date: date
+
+
+class ReschedulePreviewOut(BaseModel):
+    changes: list[RescheduleChange]
+
+
+# ---------------------------------------------------------------------------
+# Study log
+# ---------------------------------------------------------------------------
+class LogIn(BaseModel):
+    task_id: int | None = None
+    log_date: date | None = None
+    completed: bool | None = None
+    duration_minutes: int | None = Field(default=None, ge=0, le=1440)
+    mastery: int | None = Field(default=None, ge=1, le=5)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class LogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    task_id: int | None
+    log_date: date
+    completed: bool
+    duration_minutes: int | None
+    mastery: int | None
+    note: str | None
+    completed_at: datetime | None
+
+
+class CheckinStateOut(BaseModel):
+    log_date: date
+    checked_in: bool
+
+
+# ---------------------------------------------------------------------------
+# Recommendations
+# ---------------------------------------------------------------------------
+class RecommendationItem(BaseModel):
+    task_id: int
+    title: str
+    reason: str
+    scheduled_date: date | None = None
+    status: str = "active"
+
+
+class RecommendationOut(BaseModel):
+    id: int
+    for_date: date
+    items: list[RecommendationItem]
+    generated_by: str
+
+
+class RecommendationActionIn(BaseModel):
+    task_id: int
+
+
+# ---------------------------------------------------------------------------
+# Dashboard
+# ---------------------------------------------------------------------------
+class TodayOverview(BaseModel):
+    total: int
+    completed: int
+    pending: int
+    recommendation_count: int
+
+
+class SubjectProgress(BaseModel):
+    subject_id: int
+    name: str
+    total: int
+    completed: int
+    progress: float
+
+
+class TrendPoint(BaseModel):
+    date: date
+    minutes: int
+    completed: int
+
+
+class DashboardOut(BaseModel):
+    today: TodayOverview
+    streak_days: int
+    total_minutes: int
+    week_minutes: int
+    completion_rate: float
+    subjects: list[SubjectProgress]
+    trend: list[TrendPoint]
