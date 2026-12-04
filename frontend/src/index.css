@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+@theme {
+  --color-accent: #f97316;
+  --color-accent-hover: #ea580c;
+  --color-accent-soft: #fff4ea;
+  --color-accent-border: #fed7aa;
+  --color-page: #faf8f5;
+  --color-grid: #ece9e2;
+  --color-axis: #9a968c;
+}
+
 :root {
   color-scheme: light;
 }
@@ -12,7 +22,8 @@ body,
 
 body {
   margin: 0;
-  background-color: #f8fafc;
+  background-color: var(--color-page);
+  color: #1f2937;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
     Arial, "Noto Sans SC", sans-serif;
 }

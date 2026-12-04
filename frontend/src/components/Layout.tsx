@@ -1,16 +1,17 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
+import { Sidebar } from './Sidebar'
 import { Button } from './ui'
 
-const links = [
-  { to: '/', label: 'Dashboard', end: true },
-  { to: '/recommendations', label: '今日推荐', end: false },
-  { to: '/plan', label: '学习计划', end: false },
-  { to: '/log', label: '打卡', end: false },
+const mobileLinks = [
+  { to: '/', label: '看板', end: true },
+  { to: '/log', label: '记录' },
+  { to: '/plan', label: '计划' },
+  { to: '/recommendations', label: '推荐' },
 ]
 
 export function Layout() {
-  const { user, logout } = useAuth()
+  const { logout } = useAuth()
   const navigate = useNavigate()
 
   async function handleLogout() {
@@ -19,22 +20,28 @@ export function Layout() {
   }
 
   return (
-    <div className="min-h-full bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
-          <div className="flex items-center gap-6">
-            <span className="text-lg font-semibold text-slate-900">AI 学习助手</span>
-            <nav className="flex flex-wrap gap-1">
-              {links.map((link) => (
+    <div className="flex min-h-full bg-page">
+      {/* 桌面端：左侧固定侧边栏 */}
+      <aside className="hidden w-60 shrink-0 border-r border-slate-200/80 bg-white/60 lg:block">
+        <div className="sticky top-0 h-screen overflow-y-auto">
+          <Sidebar />
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* 窄屏：顶部导航条 */}
+        <header className="border-b border-slate-200/80 bg-white lg:hidden">
+          <div className="flex items-center gap-3 px-4 py-2.5">
+            <span className="shrink-0 text-sm font-semibold text-slate-900">AI 学习助手</span>
+            <nav className="flex min-w-0 flex-1 flex-wrap gap-1">
+              {mobileLinks.map((link) => (
                 <NavLink
                   key={link.to}
                   to={link.to}
                   end={link.end}
                   className={({ isActive }) =>
-                    `rounded-lg px-3 py-1.5 text-sm ${
-                      isActive
-                        ? 'bg-indigo-50 text-indigo-700'
-                        : 'text-slate-600 hover:bg-slate-100'
+                    `rounded-lg px-2.5 py-1 text-sm ${
+                      isActive ? 'bg-accent-soft font-medium text-accent' : 'text-slate-600'
                     }`
                   }
                 >
@@ -42,18 +49,16 @@ export function Layout() {
                 </NavLink>
               ))}
             </nav>
-          </div>
-          <div className="flex items-center gap-3 text-sm text-slate-500">
-            <span className="hidden sm:inline">{user?.email}</span>
-            <Button variant="ghost" onClick={handleLogout}>
+            <Button variant="ghost" className="shrink-0 px-2 py-1 text-xs" onClick={handleLogout}>
               登出
             </Button>
           </div>
-        </div>
-      </header>
-      <main className="mx-auto max-w-5xl px-4 py-6">
-        <Outlet />
-      </main>
+        </header>
+
+        <main className="min-w-0 flex-1 px-4 py-5 sm:px-6">
+          <Outlet />
+        </main>
+      </div>
     </div>
   )
 }
