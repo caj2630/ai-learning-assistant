@@ -15,6 +15,9 @@ venv/
 *.db-shm
 *.db-wal
 
+# Database backup output (docker compose bind mount)
+backups/
+
 # Environment
 .env
 .env.*

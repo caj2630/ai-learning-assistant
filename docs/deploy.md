@@ -38,6 +38,8 @@ cp backend/.env.example backend/.env
 #   COOKIE_SAMESITE=lax
 #   LLM_BASE_URL / LLM_API_KEY / LLM_PLAN_MODEL / LLM_RECO_MODEL
 #   EMAIL_PROVIDER=resend / RESEND_API_KEY / EMAIL_FROM
+#   ENABLE_SCHEDULER=true   # 开启每日推荐预生成
+#   NIGHTLY_AT_UTC=16:10    # 16:10 UTC = 北京 00:10
 #   SENTRY_DSN=（可选）
 
 DOMAIN=api.example.com docker compose up -d --build
@@ -49,23 +51,38 @@ Caddy 会自动申请证书。检查：
 curl https://api.example.com/health   # {"status":"ok"}
 ```
 
+### 夜间推荐预生成
+
+`ENABLE_SCHEDULER=true` 时，应用进程内每天 `NIGHTLY_AT_UTC`（默认 16:10 UTC）为有考试的用户预生成次日推荐；LLM 失败会降级为规则排程（见 `docs/ai.md`）。
+
+若不想在应用进程内调度，保持 `ENABLE_SCHEDULER=false`，改用宿主机 cron：
+
+```cron
+10 16 * * * cd /opt/ai-learning-assistant && docker compose exec -T app python -m app.jobs.nightly >> /var/log/ala-nightly.log 2>&1
+```
+
 ## 2. 数据库备份
 
+`docker-compose.yml` 已把仓库的 `scripts/` 只读挂载到容器 `/app/scripts`，并把 `./backups` 挂到 `/backups`，所以备份在容器内执行、文件直接落到宿主机 `./backups`：
+
 ```bash
-DB_PATH=/data/app.db OUT_DIR=/backups \
-RCLONE_REMOTE=r2:ala-backups \
-python scripts/backup_db.py
+cd /opt/ai-learning-assistant
+docker compose exec -T app python /app/scripts/backup_db.py
 ```
 
 - 用 `sqlite3` 的在线 backup API，可在服务运行时安全备份。
-- `RCLONE_REMOTE` 设置后会自动上传到对象存储（R2/B2）；先 `rclone config` 配好远端。
-- 默认保留 7 天（`KEEP_DAYS`）。
+- 默认保留 7 天（`KEEP_DAYS`），可用环境变量覆盖。
+- 备份文件形如 `./backups/app-YYYYmmdd-HHMMSS.db`。
 
-cron（每天 03:00）：
+cron（每天 03:00 备份，03:30 上传对象存储）：
 
 ```cron
-0 3 * * * DB_PATH=/data/app.db OUT_DIR=/backups RCLONE_REMOTE=r2:ala-backups /usr/bin/python3 /app/scripts/backup_db.py >> /var/log/ala-backup.log 2>&1
+0 3 * * * cd /opt/ai-learning-assistant && docker compose exec -T app python /app/scripts/backup_db.py >> /var/log/ala-backup.log 2>&1
+30 3 * * * rclone copy /opt/ai-learning-assistant/backups r2:ala-backups >> /var/log/ala-backup.log 2>&1
 ```
+
+- 先在本机用 `rclone config` 配好远端（R2/B2）。
+- 也可以在备份脚本中设置 `RCLONE_REMOTE` 让容器内直接上传（需在镜像内安装 rclone，当前镜像未装）。
 
 **恢复演练**（验证备份可用）：
 

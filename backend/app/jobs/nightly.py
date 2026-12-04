@@ -1,7 +1,7 @@
 """Nightly job: pre-compute next-day recommendations for active users."""
 
 import logging
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
@@ -13,6 +13,20 @@ from ..services.recommender import generate_recommendation
 from ..services.stats import local_today
 
 logger = logging.getLogger("app.nightly")
+
+
+def seconds_until_next_run(at_utc: str, now: datetime | None = None) -> float:
+    """Seconds from ``now`` until the next UTC ``HH:MM`` occurrence."""
+    hour, minute = (int(part) for part in at_utc.split(":"))
+    if not (0 <= hour < 24 and 0 <= minute < 60):
+        raise ValueError(f"invalid nightly time: {at_utc!r}")
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    target = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if target <= current:
+        target += timedelta(days=1)
+    return (target - current).total_seconds()
 
 
 def run_nightly(

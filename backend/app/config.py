@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     rate_limit_auth: str = "10/minute"
 
     enable_scheduler: bool = False
+    # Daily time (UTC, "HH:MM") for the nightly recommendation pre-generation job.
+    nightly_at_utc: str = "16:10"
 
     sentry_dsn: str = ""
 

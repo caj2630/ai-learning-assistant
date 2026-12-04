@@ -1,7 +1,8 @@
 """FastAPI application entrypoint."""
 
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +11,7 @@ from slowapi.errors import RateLimitExceeded
 
 from .config import get_settings
 from .db import create_all
+from .jobs.nightly import run_nightly, seconds_until_next_run
 from .limiter import limiter
 from .routers import auth, dashboard, exams, logs, recommendations
 
@@ -26,10 +28,27 @@ if settings.sentry_dsn:
     )
 
 
+async def _nightly_loop() -> None:
+    logger = logging.getLogger("app.nightly")
+    while True:
+        await asyncio.sleep(seconds_until_next_run(settings.nightly_at_utc))
+        try:
+            await asyncio.to_thread(run_nightly)
+        except Exception:
+            logger.exception("nightly recommendation job failed")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     create_all()
-    yield
+    task = asyncio.create_task(_nightly_loop()) if settings.enable_scheduler else None
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(title="AI Learning Assistant", version="0.1.0", lifespan=lifespan)
