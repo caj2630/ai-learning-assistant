@@ -6,10 +6,10 @@ import { MetricTiles } from '../components/dashboard/MetricTiles'
 import { TodayTasksCard } from '../components/dashboard/TodayTasksCard'
 import { AiAdviceCard } from '../components/dashboard/AiAdviceCard'
 import { TrendCard } from '../components/dashboard/TrendCard'
-import { ChatPlaceholder } from '../components/dashboard/ChatPlaceholder'
+import { ChatEntryCard } from '../components/dashboard/ChatEntryCard'
 import { ExamGoalsCard } from '../components/dashboard/ExamGoalsCard'
 import { StudyCalendarCard } from '../components/dashboard/StudyCalendarCard'
-import { RemindersPlaceholder } from '../components/dashboard/RemindersPlaceholder'
+import { RemindersCard } from '../components/dashboard/RemindersCard'
 import { SubjectProgressCard } from '../components/dashboard/SubjectProgressCard'
 import { OnboardingCard } from '../components/dashboard/OnboardingCard'
 
@@ -82,7 +82,7 @@ export function DashboardPage() {
 
           <div className="grid gap-4 lg:grid-cols-2">
             <TrendCard trend={dashboard?.trend ?? []} />
-            <ChatPlaceholder />
+            <ChatEntryCard />
           </div>
 
           <SubjectProgressCard subjects={dashboard?.subjects ?? []} />
@@ -92,7 +92,7 @@ export function DashboardPage() {
         <div className="w-full shrink-0 space-y-4 xl:w-72">
           <ExamGoalsCard exams={exams} today={today} />
           <StudyCalendarCard today={today} />
-          <RemindersPlaceholder />
+          <RemindersCard />
         </div>
       </div>
     </div>

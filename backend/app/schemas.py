@@ -41,12 +41,29 @@ class PasswordResetIn(BaseModel):
         return value
 
 
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def _strength(cls, value: str) -> str:
+        if not any(c.isalpha() for c in value) or not any(c.isdigit() for c in value):
+            raise ValueError("密码需同时包含字母和数字")
+        return value
+
+
+class DeleteAccountIn(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     email: EmailStr
     timezone: str
+    created_at: datetime
 
 
 # ---------------------------------------------------------------------------
@@ -276,3 +293,64 @@ class DashboardOut(BaseModel):
     completion_rate: float
     subjects: list[SubjectProgress]
     trend: list[TrendPoint]
+
+
+# ---------------------------------------------------------------------------
+# AI chat
+# ---------------------------------------------------------------------------
+class ChatMessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    role: str
+    content: str
+    generated_by: str
+    created_at: datetime
+
+
+class ChatSendIn(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("content")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("消息内容不能为空")
+        return stripped
+
+
+class ChatReplyOut(BaseModel):
+    user_message: ChatMessageOut
+    assistant_message: ChatMessageOut
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+class SettingsOut(BaseModel):
+    email: EmailStr
+    timezone: str
+    created_at: datetime
+    reminder_enabled: bool
+    reminder_time: str
+    llm_configured: bool
+
+
+class SettingsUpdate(BaseModel):
+    timezone: str | None = Field(default=None, min_length=1, max_length=64)
+    reminder_enabled: bool | None = None
+    reminder_time: str | None = None
+
+    @field_validator("reminder_time")
+    @classmethod
+    def _valid_time(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parts = value.split(":")
+        if len(parts) != 2 or not all(part.isdigit() for part in parts):
+            raise ValueError("提醒时间格式应为 HH:MM")
+        hour, minute = int(parts[0]), int(parts[1])
+        if not (0 <= hour < 24 and 0 <= minute < 60):
+            raise ValueError("提醒时间格式应为 HH:MM")
+        return f"{hour:02d}:{minute:02d}"

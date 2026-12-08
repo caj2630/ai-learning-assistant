@@ -17,8 +17,8 @@ const links: NavItem[] = [
   { to: '/log', label: '学习记录', icon: '✓' },
   { to: '/plan', label: '学习计划', icon: '☰' },
   { to: '/recommendations', label: '今日推荐', icon: '✦' },
-  { label: 'AI 对话', icon: '💬' },
-  { label: '设置', icon: '⚙' },
+  { to: '/chat', label: 'AI 对话', icon: '💬' },
+  { to: '/settings', label: '设置', icon: '⚙' },
 ]
 
 export function Sidebar() {
@@ -52,40 +52,25 @@ export function Sidebar() {
       </div>
 
       <nav className="flex-1 space-y-1">
-        {links.map((link) =>
-          link.to ? (
-            <NavLink
-              key={link.label}
-              to={link.to}
-              end={link.end}
-              className={({ isActive }) =>
-                `flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition ${
-                  isActive
-                    ? 'bg-accent-soft font-medium text-accent'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`
-              }
-            >
-              <span aria-hidden className="w-4 text-center text-xs">
-                {link.icon}
-              </span>
-              {link.label}
-            </NavLink>
-          ) : (
-            <span
-              key={link.label}
-              aria-disabled="true"
-              title="即将上线"
-              className="flex cursor-not-allowed items-center gap-2.5 rounded-xl px-3 py-2 text-sm text-slate-300"
-            >
-              <span aria-hidden className="w-4 text-center text-xs">
-                {link.icon}
-              </span>
-              {link.label}
-              <span className="ml-auto text-[10px] text-slate-300">即将上线</span>
+        {links.map((link) => (
+          <NavLink
+            key={link.label}
+            to={link.to ?? '/'}
+            end={link.end}
+            className={({ isActive }) =>
+              `flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition ${
+                isActive
+                  ? 'bg-accent-soft font-medium text-accent'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`
+            }
+          >
+            <span aria-hidden className="w-4 text-center text-xs">
+              {link.icon}
             </span>
-          ),
-        )}
+            {link.label}
+          </NavLink>
+        ))}
       </nav>
 
       <div className="border-t border-slate-200/80 pt-3">

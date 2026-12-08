@@ -37,7 +37,12 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_plan_model: str = "deepseek-chat"
     llm_reco_model: str = "deepseek-chat"
+    llm_chat_model: str = "deepseek-chat"
     llm_timeout_seconds: float = 30.0
+    # How many previous messages are replayed to the model as conversation context.
+    chat_history_limit: int = 20
+    # Hard cap on stored chat messages per user; oldest are trimmed beyond this.
+    chat_message_cap: int = 200
 
     email_provider: str = "console"  # console | resend | brevo
     resend_api_key: str = ""
@@ -46,10 +51,13 @@ class Settings(BaseSettings):
 
     rate_limit_default: str = "120/minute"
     rate_limit_auth: str = "10/minute"
+    rate_limit_chat: str = "20/minute"
 
     enable_scheduler: bool = False
     # Daily time (UTC, "HH:MM") for the nightly recommendation pre-generation job.
     nightly_at_utc: str = "16:10"
+    # How often the reminder job checks for users whose reminder time has passed.
+    reminder_poll_seconds: int = 300
 
     sentry_dsn: str = ""
 

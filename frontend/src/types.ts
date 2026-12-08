@@ -2,6 +2,7 @@ export interface User {
   id: number
   email: string
   timezone: string
+  created_at: string
 }
 
 export interface Exam {
@@ -129,4 +130,26 @@ export interface Dashboard {
   completion_rate: number
   subjects: SubjectProgress[]
   trend: TrendPoint[]
+}
+
+export interface ChatMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  generated_by: 'llm' | 'rules'
+  created_at: string
+}
+
+export interface ChatReply {
+  user_message: ChatMessage
+  assistant_message: ChatMessage
+}
+
+export interface Settings {
+  email: string
+  timezone: string
+  created_at: string
+  reminder_enabled: boolean
+  reminder_time: string
+  llm_configured: boolean
 }

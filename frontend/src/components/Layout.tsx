@@ -8,6 +8,8 @@ const mobileLinks = [
   { to: '/log', label: '记录' },
   { to: '/plan', label: '计划' },
   { to: '/recommendations', label: '推荐' },
+  { to: '/chat', label: '对话' },
+  { to: '/settings', label: '设置' },
 ]
 
 export function Layout() {

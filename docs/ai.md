@@ -8,6 +8,7 @@
 | `LLM_API_KEY` | 供应商密钥；为空时计划生成失败、推荐自动降级为规则 |
 | `LLM_PLAN_MODEL` | 计划拆解用模型（建议旗舰/推理款） |
 | `LLM_RECO_MODEL` | 每日推荐文案用模型（建议轻量款） |
+| `LLM_CHAT_MODEL` | AI 对话用模型，见 `docs/chat.md` |
 | `LLM_TIMEOUT_SECONDS` | 单次调用超时 |
 
 适配层位于 `backend/app/services/llm.py`，底层用 `httpx` 调用 `/chat/completions`，要求模型返回 JSON。

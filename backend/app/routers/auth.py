@@ -12,7 +12,15 @@ from ..deps import get_current_session, get_current_user
 from ..emailer import EmailSender, get_email_sender
 from ..limiter import AUTH_LIMIT, limiter
 from ..models import PasswordResetToken, Session, User, utcnow
-from ..schemas import LoginIn, PasswordForgotIn, PasswordResetIn, RegisterIn, UserOut
+from ..schemas import (
+    DeleteAccountIn,
+    LoginIn,
+    PasswordChangeIn,
+    PasswordForgotIn,
+    PasswordResetIn,
+    RegisterIn,
+    UserOut,
+)
 from ..security import generate_token, hash_password, hash_token, verify_password
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -162,3 +170,72 @@ def reset_password(
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)) -> User:
     return user
+
+
+@router.post("/password/change")
+@limiter.limit(AUTH_LIMIT)
+def change_password(
+    request: Request,
+    payload: PasswordChangeIn,
+    session: Session = Depends(get_current_session),
+    user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> dict[str, str]:
+    if not verify_password(user.password_hash, payload.current_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="当前密码不正确"
+        )
+    if payload.current_password == payload.new_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="新密码不能与当前密码相同"
+        )
+
+    user.password_hash = hash_password(payload.new_password)
+    # Keep the caller signed in; every other device has to log in again.
+    db.execute(
+        update(Session)
+        .where(
+            Session.user_id == user.id,
+            Session.id != session.id,
+            Session.revoked_at.is_(None),
+        )
+        .values(revoked_at=utcnow())
+    )
+    db.commit()
+    return {"detail": "密码已修改，其他设备已退出登录"}
+
+
+@router.post("/logout-all")
+def logout_all(
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> dict[str, str]:
+    db.execute(
+        update(Session)
+        .where(Session.user_id == user.id, Session.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
+    )
+    db.commit()
+    response.delete_cookie(settings.session_cookie_name, path="/")
+    return {"detail": "已退出所有设备"}
+
+
+@router.delete("/me")
+@limiter.limit(AUTH_LIMIT)
+def delete_account(
+    request: Request,
+    payload: DeleteAccountIn,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> dict[str, str]:
+    if not verify_password(user.password_hash, payload.password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="密码不正确"
+        )
+    # ON DELETE CASCADE removes sessions, exams, plans, logs, chat and settings.
+    db.delete(user)
+    db.commit()
+    response.delete_cookie(settings.session_cookie_name, path="/")
+    return {"detail": "账号已删除"}

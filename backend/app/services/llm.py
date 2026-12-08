@@ -22,6 +22,16 @@ PLAN_SYSTEM_PROMPT = """你是一名资深考试教练。根据考生的考试�
 REASON_SYSTEM_PROMPT = """你是一名考试教练助手。给定今天日期与若干待办任务，为每个任务写一句不超过 40 字的中文推荐理由。
 只输出 JSON：{"reasons": [{"task_id": 数字, "reason": "理由"}]}"""
 
+CHAT_SYSTEM_PROMPT = """你是一名备考学习助手，服务对象是正在准备考试的学生。
+你会收到该学生的考试信息与学习进度数据（JSON），请基于这些数据回答问题。
+
+要求：
+- 用简体中文回答，条理清晰，控制在 300 字以内。
+- 结论先行：先给建议，再给理由。
+- 只依据提供的数据作答；数据里没有的信息，直接说明你不知道，不要编造。
+- 不要输出 Markdown 标题、表格或代码块；可以用短句或简单的「-」列表。
+- 涉及学习安排时，给出具体到科目/章节/任务的动作，而不是泛泛而谈。"""
+
 
 class LLMError(RuntimeError):
     """Raised when the model is unavailable or returns unusable output."""
@@ -31,19 +41,17 @@ class LLMClient:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
-    def _chat_json(self, model: str, system: str, user: str) -> dict:
+    def _post(self, model: str, messages: list[dict], json_mode: bool) -> str:
         if not self.settings.llm_api_key:
             raise LLMError("未配置 LLM API Key")
         url = self.settings.llm_base_url.rstrip("/") + "/chat/completions"
-        payload = {
+        payload: dict = {
             "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
+            "messages": messages,
             "temperature": 0.4,
-            "response_format": {"type": "json_object"},
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         try:
             response = httpx.post(
                 url,
@@ -55,10 +63,43 @@ class LLMClient:
                 timeout=self.settings.llm_timeout_seconds,
             )
             response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
-            return json.loads(content)
+            return response.json()["choices"][0]["message"]["content"]
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
             raise LLMError(f"LLM 调用失败：{exc}") from exc
+
+    def _chat_json(self, model: str, system: str, user: str) -> dict:
+        content = self._post(
+            model,
+            [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            json_mode=True,
+        )
+        try:
+            return json.loads(content)
+        except ValueError as exc:
+            raise LLMError(f"LLM 返回的不是合法 JSON：{exc}") from exc
+
+    def chat(self, history: list[dict], context: dict) -> str:
+        """Free-form multi-turn chat. ``history`` is already trimmed by the caller."""
+        messages = [
+            {
+                "role": "system",
+                "content": CHAT_SYSTEM_PROMPT
+                + "\n\n以下是学生的数据：\n"
+                + json.dumps(context, ensure_ascii=False),
+            }
+        ]
+        messages.extend(
+            {"role": item["role"], "content": item["content"]} for item in history
+        )
+        content = self._post(
+            self.settings.llm_chat_model, messages, json_mode=False
+        ).strip()
+        if not content:
+            raise LLMError("模型返回空内容")
+        return content
 
     def generate_plan(self, exam_context: dict) -> PlanDraft:
         raw = self._chat_json(

@@ -16,8 +16,10 @@ from sqlalchemy import text
 from .config import get_settings
 from .db import create_all, engine
 from .jobs.nightly import run_nightly, seconds_until_next_run
+from .jobs.reminders import run_reminders
 from .limiter import limiter
-from .routers import auth, dashboard, exams, logs, recommendations
+from .routers import auth, chat, dashboard, exams, logs, recommendations
+from .routers import settings as settings_router
 
 settings = get_settings()
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
@@ -42,14 +44,28 @@ async def _nightly_loop() -> None:
             logger.exception("nightly recommendation job failed")
 
 
+async def _reminder_loop() -> None:
+    """Poll every few minutes; run_reminders is idempotent per user per day."""
+    logger = logging.getLogger("app.reminders")
+    while True:
+        await asyncio.sleep(settings.reminder_poll_seconds)
+        try:
+            await asyncio.to_thread(run_reminders)
+        except Exception:
+            logger.exception("reminder job failed")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     create_all()
-    task = asyncio.create_task(_nightly_loop()) if settings.enable_scheduler else None
+    tasks: list[asyncio.Task] = []
+    if settings.enable_scheduler:
+        tasks.append(asyncio.create_task(_nightly_loop()))
+        tasks.append(asyncio.create_task(_reminder_loop()))
     try:
         yield
     finally:
-        if task is not None:
+        for task in tasks:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
@@ -105,6 +121,8 @@ app.include_router(exams.router, prefix="/api")
 app.include_router(logs.router, prefix="/api")
 app.include_router(recommendations.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
+app.include_router(chat.router, prefix="/api")
+app.include_router(settings_router.router, prefix="/api")
 
 
 def _mount_frontend() -> None:

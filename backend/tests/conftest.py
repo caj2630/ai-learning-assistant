@@ -32,6 +32,7 @@ class RecordingEmailSender(EmailSender):
 class FakeLLM:
     def __init__(self) -> None:
         self.fail = False
+        self.chat_calls: list[dict] = []
         self.plan = PlanDraft(
             subjects=[DraftSubject(name="数学", chapters=[DraftChapter(name="第一章")])],
             tasks=[
@@ -56,12 +57,21 @@ class FakeLLM:
             raise LLMError("模拟失败")
         return {int(t["task_id"]): "按计划推进即可" for t in tasks}
 
+    def chat(self, history: list[dict], context: dict) -> str:
+        if self.fail:
+            raise LLMError("模拟失败")
+        self.chat_calls.append({"history": history, "context": context})
+        return f"已收到 {len(history)} 条上下文"
+
 
 class BoomLLM(FakeLLM):
     def generate_plan(self, exam_context: dict) -> PlanDraft:
         raise LLMError("模拟失败")
 
     def generate_reasons(self, tasks: list[dict]) -> dict[int, str]:
+        raise LLMError("模拟失败")
+
+    def chat(self, history: list[dict], context: dict) -> str:
         raise LLMError("模拟失败")
 
 

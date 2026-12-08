@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { ProtectedRoute } from './components/ProtectedRoute'
+import { ChatPage } from './pages/ChatPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ForgotPage } from './pages/ForgotPage'
 import { LoginPage } from './pages/LoginPage'
@@ -9,6 +10,7 @@ import { PlanPage } from './pages/PlanPage'
 import { RecommendationsPage } from './pages/RecommendationsPage'
 import { RegisterPage } from './pages/RegisterPage'
 import { ResetPage } from './pages/ResetPage'
+import { SettingsPage } from './pages/SettingsPage'
 
 export default function App() {
   return (
@@ -29,6 +31,8 @@ export default function App() {
         <Route path="/recommendations" element={<RecommendationsPage />} />
         <Route path="/plan" element={<PlanPage />} />
         <Route path="/log" element={<LogPage />} />
+        <Route path="/chat" element={<ChatPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />
