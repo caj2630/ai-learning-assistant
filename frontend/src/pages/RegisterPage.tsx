@@ -38,7 +38,7 @@ export function RegisterPage() {
       footer={
         <p className="mt-4 text-sm text-slate-500">
           已有账号？
-          <Link className="text-indigo-600" to="/login">
+          <Link className="text-accent" to="/login">
             登录
           </Link>
         </p>

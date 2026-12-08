@@ -84,3 +84,26 @@ def test_history_range_and_timezone(client):
     assert all(entry["log_date"] == today.isoformat() for entry in ranged)
     assert any(entry["duration_minutes"] == 10 for entry in ranged)
     assert older.isoformat() not in {entry["log_date"] for entry in ranged}
+
+
+def test_logs_expose_task_title(client):
+    register(client)
+    _exam, task = _setup_task(client)
+
+    created = client.post(
+        "/api/logs", json={"task_id": task["id"], "completed": True}
+    )
+    assert created.status_code == 200
+    assert created.json()["task_title"] == task["title"]
+
+    listed = client.get("/api/logs").json()
+    entry = next(item for item in listed if item["task_id"] == task["id"])
+    assert entry["task_title"] == task["title"]
+
+
+def test_logs_without_task_have_no_title(client):
+    register(client)
+    created = client.post("/api/logs", json={"duration_minutes": 15})
+    assert created.status_code == 200
+    assert created.json()["task_title"] is None
+

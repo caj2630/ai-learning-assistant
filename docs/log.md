@@ -34,6 +34,8 @@ curl -b cookies.txt -X POST http://localhost:8000/api/logs \
 curl -b cookies.txt 'http://localhost:8000/api/logs?from=2026-06-01&to=2026-06-30'
 ```
 
+每条记录除自身字段外还带 `task_title`（关联任务的标题，任务已删除或记录未关联任务时为 `null`）。
+
 ## 当日打卡状态
 
 ```bash

@@ -40,8 +40,14 @@ export function LogPage() {
     ),
   })
 
+  // 今日已有记录：用于回显时长/掌握度/备注
+  const todayLogsQuery = useQuery({
+    queryKey: ['logs', 'today', today],
+    queryFn: () => api<StudyLog[]>(`/api/logs?from=${today}&to=${today}`),
+  })
+
   const logsQuery = useQuery({
-    queryKey: ['logs', from, to],
+    queryKey: ['logs', 'range', from, to],
     queryFn: () => api<StudyLog[]>(`/api/logs?from=${from}&to=${to}`),
   })
 
@@ -57,6 +63,7 @@ export function LogPage() {
   const todayTasks = (planQuery.data?.tasks ?? []).filter(
     (task) => task.scheduled_date === today,
   )
+  const todayLogs = todayLogsQuery.data ?? []
 
   return (
     <div className="space-y-5">
@@ -80,7 +87,7 @@ export function LogPage() {
             onClick={() => setExamId(exam.id)}
             className={`rounded-lg border px-3 py-1.5 text-sm ${
               exam.id === examId
-                ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                ? 'border-accent-border bg-accent-soft text-accent'
                 : 'border-slate-200 bg-white text-slate-600'
             }`}
           >
@@ -96,9 +103,17 @@ export function LogPage() {
           <Empty>今天没有计划任务，可以去「学习计划」里添加或生成。</Empty>
         )}
         <ul className="space-y-2">
-          {todayTasks.map((task) => (
-            <TaskLogRow key={task.id} task={task} onSaved={refresh} />
-          ))}
+          {todayTasks.map((task) => {
+            const log = todayLogs.find((item) => item.task_id === task.id) ?? null
+            return (
+              <TaskLogRow
+                key={`${task.id}:${task.status}:${log?.id ?? 'none'}:${log?.duration_minutes ?? ''}:${log?.mastery ?? ''}:${log?.note ?? ''}`}
+                task={task}
+                log={log}
+                onSaved={refresh}
+              />
+            )
+          })}
         </ul>
       </Card>
 
@@ -124,6 +139,9 @@ export function LogPage() {
               <span className={log.completed ? 'text-emerald-600' : 'text-slate-400'}>
                 {log.completed ? '已打卡' : '未完成'}
               </span>
+              <span className="font-medium text-slate-700">
+                {log.task_title ?? '独立学习记录'}
+              </span>
               {log.duration_minutes !== null && (
                 <span className="text-slate-600">{log.duration_minutes} 分钟</span>
               )}
@@ -139,12 +157,18 @@ export function LogPage() {
   )
 }
 
-function TaskLogRow({ task, onSaved }: { task: PlanTask; onSaved: () => Promise<void> }) {
-  const [duration, setDuration] = useState(
-    task.status === 'done' ? '' : '',
-  )
-  const [mastery, setMastery] = useState('')
-  const [note, setNote] = useState('')
+function TaskLogRow({
+  task,
+  log,
+  onSaved,
+}: {
+  task: PlanTask
+  log: StudyLog | null
+  onSaved: () => Promise<void>
+}) {
+  const [duration, setDuration] = useState(log?.duration_minutes?.toString() ?? '')
+  const [mastery, setMastery] = useState(log?.mastery?.toString() ?? '')
+  const [note, setNote] = useState(log?.note ?? '')
   const [error, setError] = useState<unknown>(null)
 
   async function toggle(completed: boolean) {
@@ -182,7 +206,7 @@ function TaskLogRow({ task, onSaved }: { task: PlanTask; onSaved: () => Promise<
           type="checkbox"
           checked={task.status === 'done'}
           onChange={(e) => toggle(e.target.checked)}
-          className="h-4 w-4"
+          className="h-4 w-4 accent-[var(--color-accent)]"
         />
         <span
           className={
@@ -194,6 +218,9 @@ function TaskLogRow({ task, onSaved }: { task: PlanTask; onSaved: () => Promise<
         <span className="text-xs text-slate-400">
           {task.phase} · {task.est_minutes} 分钟
         </span>
+        {log && (log.duration_minutes !== null || log.mastery !== null || log.note) && (
+          <span className="ml-auto text-xs text-emerald-600">已记录</span>
+        )}
       </div>
       <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={saveDetails}>
         <Field label="学习时长(分钟)">

@@ -64,7 +64,7 @@ export function RecommendationsPage() {
                     {item.scheduled_date}
                   </span>
                 )}
-                <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs text-indigo-600">
+                <span className="rounded bg-accent-soft px-2 py-0.5 text-xs text-accent">
                   {item.status === 'adopted'
                     ? '已采纳'
                     : item.status === 'skipped'

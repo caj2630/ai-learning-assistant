@@ -33,7 +33,7 @@ export function LoginPage() {
       footer={
         <p className="mt-4 text-sm text-slate-500">
           还没有账号？
-          <Link className="text-indigo-600" to="/register">
+          <Link className="text-accent" to="/register">
             注册
           </Link>
         </p>
@@ -57,7 +57,7 @@ export function LoginPage() {
         </Button>
       </form>
       <p className="mt-3 text-sm">
-        <Link className="text-indigo-600" to="/forgot-password">
+        <Link className="text-accent" to="/forgot-password">
           忘记密码？
         </Link>
       </p>

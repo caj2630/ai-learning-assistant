@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     frontend_base_url: str = "http://localhost:5173"
     cors_origins: str = "http://localhost:5173"
+    # Optional: serve the built SPA from this directory (single-origin demo/self-host).
+    serve_frontend_dir: str = ""
 
     password_reset_ttl_minutes: int = 30
 

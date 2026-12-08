@@ -291,8 +291,11 @@ def delete_chapter(
     if references and not confirm:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="该章节被计划引用，请确认后删除",
+            detail=f"该章节被 {references} 个计划任务引用，确认后将一并删除这些任务",
         )
+    if references:
+        # spec：确认后一并移除引用该章节的计划任务（打卡记录保留，task_id 置空）
+        db.execute(delete(PlanTask).where(PlanTask.chapter_id == chapter.id))
     db.delete(chapter)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

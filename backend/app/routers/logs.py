@@ -38,12 +38,32 @@ def _find_log(
     return db.scalar(stmt)
 
 
+def _log_out(db: OrmSession, log: StudyLog, titles: dict[int, str] | None = None) -> LogOut:
+    """Serialize a log, attaching the referenced task title when available."""
+    out = LogOut.model_validate(log)
+    if log.task_id is not None:
+        if titles is not None:
+            out.task_title = titles.get(log.task_id)
+        else:
+            task = db.get(PlanTask, log.task_id)
+            out.task_title = task.title if task is not None else None
+    return out
+
+
+def _task_titles(db: OrmSession, logs: list[StudyLog]) -> dict[int, str]:
+    task_ids = {log.task_id for log in logs if log.task_id is not None}
+    if not task_ids:
+        return {}
+    rows = db.scalars(select(PlanTask).where(PlanTask.id.in_(task_ids))).all()
+    return {task.id: task.title for task in rows}
+
+
 @router.post("/logs", response_model=LogOut)
 def create_log(
     payload: LogIn,
     user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
-) -> StudyLog:
+) -> LogOut:
     log_date = payload.log_date or local_today(user.timezone)
 
     task: PlanTask | None = None
@@ -75,7 +95,7 @@ def create_log(
 
     db.commit()
     db.refresh(log)
-    return log
+    return _log_out(db, log)
 
 
 @router.get("/logs", response_model=list[LogOut])
@@ -84,13 +104,15 @@ def list_logs(
     date_to: date | None = Query(default=None, alias="to"),
     user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
-) -> list[StudyLog]:
+) -> list[LogOut]:
     stmt = select(StudyLog).where(StudyLog.user_id == user.id)
     if date_from is not None:
         stmt = stmt.where(StudyLog.log_date >= date_from)
     if date_to is not None:
         stmt = stmt.where(StudyLog.log_date <= date_to)
-    return list(db.scalars(stmt.order_by(StudyLog.log_date, StudyLog.id)).all())
+    logs = list(db.scalars(stmt.order_by(StudyLog.log_date, StudyLog.id)).all())
+    titles = _task_titles(db, logs)
+    return [_log_out(db, log, titles) for log in logs]
 
 
 @router.get("/logs/checkin", response_model=CheckinStateOut)

@@ -76,6 +76,7 @@ export interface PlanDraft {
 export interface StudyLog {
   id: number
   task_id: number | null
+  task_title: string | null
   log_date: string
   completed: boolean
   duration_minutes: number | null

@@ -42,14 +42,20 @@ def test_delete_referenced_chapter_requires_confirm(client):
     exam = create_exam(client)
     subject = create_subject(client, exam["id"])
     chapter = create_chapter(client, subject["id"])
-    create_task(
+    task = create_task(
         client, exam["id"], subject_id=subject["id"], chapter_id=chapter["id"]
     )
 
-    assert client.delete(f"/api/chapters/{chapter['id']}").status_code == 409
+    conflict = client.delete(f"/api/chapters/{chapter['id']}")
+    assert conflict.status_code == 409
+    assert "计划任务" in conflict.json()["detail"]
+
     assert (
         client.delete(f"/api/chapters/{chapter['id']}?confirm=true").status_code == 204
     )
+    # spec：确认后一并移除引用该章节的计划任务
+    plan = client.get(f"/api/exams/{exam['id']}/plan").json()
+    assert task["id"] not in {t["id"] for t in plan["tasks"]}
 
 
 def test_plan_task_edit_reads_back(client):

@@ -208,6 +208,7 @@ class LogOut(BaseModel):
 
     id: int
     task_id: int | None
+    task_title: str | None = None
     log_date: date
     completed: bool
     duration_minutes: int | None

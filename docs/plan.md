@@ -30,9 +30,24 @@ curl -b cookies.txt -X POST http://localhost:8000/api/exams/1/subjects \
 curl -b cookies.txt -X POST http://localhost:8000/api/subjects/1/chapters \
   -H 'Content-Type: application/json' -d '{"name":"短对话"}'
 
-# 删除被计划引用的章节需显式确认
+curl -b cookies.txt -X PUT http://localhost:8000/api/subjects/1 \
+  -H 'Content-Type: application/json' -d '{"name":"听力理解"}'
+curl -b cookies.txt -X PUT http://localhost:8000/api/chapters/1 \
+  -H 'Content-Type: application/json' -d '{"name":"长对话"}'
+
+curl -b cookies.txt -X DELETE http://localhost:8000/api/subjects/1
+curl -b cookies.txt -X DELETE http://localhost:8000/api/chapters/1
+```
+
+删除被计划引用的章节需显式确认，否则返回 `409`（`detail` 会给出受影响的任务数）；
+确认后引用该章节的计划任务一并删除，对应打卡记录保留（`task_id` 置空）：
+
+```bash
 curl -b cookies.txt -X DELETE 'http://localhost:8000/api/chapters/1?confirm=true'
 ```
+
+删除科目无需确认：其下章节随科目级联删除，引用这些章节的任务同样被移除，
+仅归属该科目但未指定章节的任务保留（`subject_id` 置空）。
 
 ## 计划任务
 

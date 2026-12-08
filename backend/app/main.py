@@ -3,10 +3,12 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
@@ -103,3 +105,33 @@ app.include_router(exams.router, prefix="/api")
 app.include_router(logs.router, prefix="/api")
 app.include_router(recommendations.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
+
+
+def _mount_frontend() -> None:
+    """Optionally serve the built SPA from the same origin (demo/self-host)."""
+    if not settings.serve_frontend_dir:
+        return
+    root = Path(settings.serve_frontend_dir).resolve()
+    index = root / "index.html"
+    if not index.is_file():
+        logging.getLogger("app.main").warning(
+            "SERVE_FRONTEND_DIR=%s has no index.html; SPA serving disabled",
+            root,
+        )
+        return
+
+    assets = root / "assets"
+    if assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        candidate = (root / full_path).resolve()
+        if candidate.is_file() and root in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(index)
+
+
+_mount_frontend()

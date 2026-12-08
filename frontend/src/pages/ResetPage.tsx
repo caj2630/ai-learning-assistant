@@ -40,7 +40,7 @@ export function ResetPage() {
       title="重置密码"
       footer={
         <p className="mt-4 text-sm">
-          <Link className="text-indigo-600" to="/login">
+          <Link className="text-accent" to="/login">
             返回登录
           </Link>
         </p>

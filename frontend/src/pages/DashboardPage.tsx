@@ -10,6 +10,8 @@ import { ChatPlaceholder } from '../components/dashboard/ChatPlaceholder'
 import { ExamGoalsCard } from '../components/dashboard/ExamGoalsCard'
 import { StudyCalendarCard } from '../components/dashboard/StudyCalendarCard'
 import { RemindersPlaceholder } from '../components/dashboard/RemindersPlaceholder'
+import { SubjectProgressCard } from '../components/dashboard/SubjectProgressCard'
+import { OnboardingCard } from '../components/dashboard/OnboardingCard'
 
 export function DashboardPage() {
   const { user } = useAuth()
@@ -38,6 +40,8 @@ export function DashboardPage() {
   return (
     <div className="space-y-4">
       <ErrorText error={dashboardError} />
+
+      {exams.length === 0 && <OnboardingCard />}
 
       <div className="flex flex-col gap-4 xl:flex-row">
         {/* 中间主区：双列卡片 */}
@@ -80,6 +84,8 @@ export function DashboardPage() {
             <TrendCard trend={dashboard?.trend ?? []} />
             <ChatPlaceholder />
           </div>
+
+          <SubjectProgressCard subjects={dashboard?.subjects ?? []} />
         </div>
 
         {/* 右侧窄栏 */}
