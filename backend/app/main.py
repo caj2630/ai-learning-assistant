@@ -6,17 +6,19 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy import text
 
 from .config import get_settings
-from .db import create_all
+from .db import create_all, engine
 from .jobs.nightly import run_nightly, seconds_until_next_run
 from .limiter import limiter
 from .routers import auth, dashboard, exams, logs, recommendations
 
 settings = get_settings()
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
 
 if settings.sentry_dsn:
     import sentry_sdk
@@ -74,8 +76,26 @@ async def add_security_headers(request: Request, call_next):
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> JSONResponse:
+    """Liveness/readiness probe: the service is healthy only when the DB answers."""
+    db_ok = _db_ok()
+    return JSONResponse(
+        status_code=200 if db_ok else 503,
+        content={
+            "status": "ok" if db_ok else "degraded",
+            "db": "ok" if db_ok else "error",
+        },
+    )
+
+
+def _db_ok() -> bool:
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        return True
+    except Exception:  # pragma: no cover - exercised via monkeypatch in tests
+        logging.getLogger("app.health").exception("database health check failed")
+        return False
 
 
 app.include_router(auth.router, prefix="/api")

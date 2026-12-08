@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "development"
+    log_level: str = "INFO"
 
     # Required: fail fast at startup when missing.
     database_url: str = Field(..., description="SQLAlchemy database URL")
@@ -36,8 +37,9 @@ class Settings(BaseSettings):
     llm_reco_model: str = "deepseek-chat"
     llm_timeout_seconds: float = 30.0
 
-    email_provider: str = "console"
+    email_provider: str = "console"  # console | resend | brevo
     resend_api_key: str = ""
+    brevo_api_key: str = ""
     email_from: str = "no-reply@example.com"
 
     rate_limit_default: str = "120/minute"

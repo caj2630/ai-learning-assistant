@@ -38,9 +38,36 @@ class ResendEmailSender(EmailSender):
         response.raise_for_status()
 
 
+class BrevoEmailSender(EmailSender):
+    def __init__(self, api_key: str, sender: str) -> None:
+        self._api_key = api_key
+        self._sender = sender
+
+    def send(self, to: str, subject: str, text: str) -> None:
+        response = httpx.post(
+            "https://api.brevo.com/v3/smtp/email",
+            headers={"api-key": self._api_key, "accept": "application/json"},
+            json={
+                "sender": {"email": self._sender},
+                "to": [{"email": to}],
+                "subject": subject,
+                "textContent": text,
+            },
+            timeout=15.0,
+        )
+        response.raise_for_status()
+
+
 def build_email_sender(settings: Settings) -> EmailSender:
-    if settings.email_provider == "resend" and settings.resend_api_key:
-        return ResendEmailSender(settings.resend_api_key, settings.email_from)
+    provider = settings.email_provider.lower()
+    if provider == "resend":
+        if settings.resend_api_key:
+            return ResendEmailSender(settings.resend_api_key, settings.email_from)
+        logger.warning("EMAIL_PROVIDER=resend but RESEND_API_KEY is empty; using console")
+    elif provider == "brevo":
+        if settings.brevo_api_key:
+            return BrevoEmailSender(settings.brevo_api_key, settings.email_from)
+        logger.warning("EMAIL_PROVIDER=brevo but BREVO_API_KEY is empty; using console")
     return ConsoleEmailSender()
 
 

@@ -1,0 +1,6 @@
+# Install with: crontab -e
+# Backup daily at 03:00 server time, upload at 03:30.
+# Replace r2:ala-backups with your rclone remote configured via `rclone config`.
+
+0 3 * * * cd /opt/ai-learning-assistant && docker compose exec -T app python /app/scripts/backup_db.py >> /var/log/ala-backup.log 2>&1
+30 3 * * * rclone copy /opt/ai-learning-assistant/backups r2:ala-backups >> /var/log/ala-backup.log 2>&1
