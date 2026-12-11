@@ -29,6 +29,57 @@ curl -b cookies.txt http://localhost:8000/api/chat/context
 
 `generated_by` 为 `llm` 表示模型生成，`rules` 表示模型不可用时的规则兜底。
 
+## 流式发送（SSE）
+
+`POST /api/chat/messages/stream`，`Content-Type: text/event-stream`。语义与上面的非流式接口一致
+（同样的校验、限流、上下文、降级），区别只在传输方式。
+
+```bash
+curl -b cookies.txt -N -X POST http://localhost:8000/api/chat/messages/stream \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"今天该优先学什么？"}'
+```
+
+事件顺序：
+
+| 事件 | 次数 | 负载 | 含义 |
+|---|---|---|---|
+| `meta` | 1 | `{"user_message": {...}}` | 用户消息已落库（带真实 id） |
+| `delta` | 0..N | `{"text": "增量内容"}` | 助手回复的增量片段 |
+| `done` | 1 | `{"assistant_message": {...}}` | 完整回复已落库（含 `generated_by`） |
+| `error` | 0..1 | `{"detail": "..."}` | 流开始后出错（此时已无法改状态码） |
+
+响应头固定带 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。
+
+几个行为约定：
+
+- **中断保留**：客户端断开时，已生成的内容会落库为一条助手消息；一个字都没生成时只保留用户消息，
+  不写空消息。
+- **中途失败**：已推送部分内容后模型中断，发 `error` 事件并保留已有内容，**不会**在后面拼接规则回复。
+- **降级**：模型在流开始前就不可用（未配 key、连接失败），规则回复作为单个 `delta` 推送，
+  `generated_by` 标为 `rules`。
+- **错误码**：401 / 422 / 429 在流开始前返回，不产生任何消息记录。
+
+### 反向代理
+
+带缓冲的反代会把事件攒成一次响应，流式退化成「假流式」。nginx 需要：
+
+```nginx
+location /api/chat/ {
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+}
+```
+
+### 前端
+
+用 `src/api.ts` 的 `streamSse(path, options, onEvent)`，内部是 `fetch` + `ReadableStream` +
+`TextDecoder({ stream: true })`（保证跨 chunk 的多字节字符不丢字）。`EventSource` 不支持 POST 和
+自定义头，这里不用它。`signal` 传 `AbortController.signal` 即可中途停止。
+
+前端在流式接口返回 404/405 时自动回退到非流式 `POST /api/chat/messages`，后端可独立升级。
+
 ## 上下文
 
 每次发送时，后端把以下数据拼成 JSON 注入 system prompt（`app/services/chat.py: build_context`）：

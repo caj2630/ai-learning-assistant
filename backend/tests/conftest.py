@@ -32,6 +32,8 @@ class RecordingEmailSender(EmailSender):
 class FakeLLM:
     def __init__(self) -> None:
         self.fail = False
+        self.fail_after = False
+        self.gate = None
         self.chat_calls: list[dict] = []
         self.plan = PlanDraft(
             subjects=[DraftSubject(name="数学", chapters=[DraftChapter(name="第一章")])],
@@ -63,6 +65,22 @@ class FakeLLM:
         self.chat_calls.append({"history": history, "context": context})
         return f"已收到 {len(history)} 条上下文"
 
+    def chat_stream(self, history: list[dict], context: dict):
+        """Emit the reply in two chunks.
+
+        ``fail_after`` simulates a mid-stream break; ``gate`` (a threading.Event)
+        lets a test hold the stream open after the first chunk.
+        """
+        if self.fail:
+            raise LLMError("模拟失败")
+        self.chat_calls.append({"history": history, "context": context})
+        yield "已收到 "
+        if self.fail_after:
+            raise LLMError("模拟流中断")
+        if self.gate is not None:
+            self.gate.wait(timeout=5)
+        yield f"{len(history)} 条上下文"
+
 
 class BoomLLM(FakeLLM):
     def generate_plan(self, exam_context: dict) -> PlanDraft:
@@ -73,6 +91,10 @@ class BoomLLM(FakeLLM):
 
     def chat(self, history: list[dict], context: dict) -> str:
         raise LLMError("模拟失败")
+
+    def chat_stream(self, history: list[dict], context: dict):
+        raise LLMError("模拟失败")
+        yield  # pragma: no cover - makes this a generator
 
 
 @pytest.fixture(autouse=True)

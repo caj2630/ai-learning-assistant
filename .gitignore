@@ -34,3 +34,4 @@ dist-ssr/
 .vscode/*
 !.vscode/extensions.json
 *.swp
+.workbuddy/*

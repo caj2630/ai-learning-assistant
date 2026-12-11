@@ -1,6 +1,7 @@
 """LLM adapter. Talks to any OpenAI-compatible endpoint (DeepSeek/Qwen/...)."""
 
 import json
+from collections.abc import Iterator
 
 import httpx
 from pydantic import ValidationError
@@ -81,8 +82,8 @@ class LLMClient:
         except ValueError as exc:
             raise LLMError(f"LLM 返回的不是合法 JSON：{exc}") from exc
 
-    def chat(self, history: list[dict], context: dict) -> str:
-        """Free-form multi-turn chat. ``history`` is already trimmed by the caller."""
+    def _chat_messages(self, history: list[dict], context: dict) -> list[dict]:
+        """System prompt (with the student's data) followed by replayed history."""
         messages = [
             {
                 "role": "system",
@@ -94,12 +95,63 @@ class LLMClient:
         messages.extend(
             {"role": item["role"], "content": item["content"]} for item in history
         )
+        return messages
+
+    def chat(self, history: list[dict], context: dict) -> str:
+        """Free-form multi-turn chat. ``history`` is already trimmed by the caller."""
         content = self._post(
-            self.settings.llm_chat_model, messages, json_mode=False
+            self.settings.llm_chat_model,
+            self._chat_messages(history, context),
+            json_mode=False,
         ).strip()
         if not content:
             raise LLMError("模型返回空内容")
         return content
+
+    def chat_stream(self, history: list[dict], context: dict) -> Iterator[str]:
+        """Yield the reply incrementally as the model produces it.
+
+        Raises ``LLMError`` before yielding anything when the model is not
+        configured, so callers can still fall back cleanly.
+        """
+        if not self.settings.llm_api_key:
+            raise LLMError("未配置 LLM API Key")
+        url = self.settings.llm_base_url.rstrip("/") + "/chat/completions"
+        payload = {
+            "model": self.settings.llm_chat_model,
+            "messages": self._chat_messages(history, context),
+            "temperature": 0.4,
+            "stream": True,
+        }
+        try:
+            with httpx.Client(timeout=self.settings.llm_timeout_seconds) as client:
+                with client.stream(
+                    "POST",
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {self.settings.llm_api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                ) as response:
+                    response.raise_for_status()
+                    for line in response.iter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        chunk = line[len("data:") :].strip()
+                        if not chunk:
+                            continue
+                        if chunk == "[DONE]":
+                            return
+                        try:
+                            delta = json.loads(chunk)["choices"][0]["delta"]
+                        except (ValueError, KeyError, IndexError):
+                            continue
+                        text = delta.get("content")
+                        if text:
+                            yield text
+        except httpx.HTTPError as exc:
+            raise LLMError(f"LLM 调用失败：{exc}") from exc
 
     def generate_plan(self, exam_context: dict) -> PlanDraft:
         raw = self._chat_json(

@@ -1,11 +1,15 @@
-"""AI chat routes: history, send, clear."""
+"""AI chat routes: history, send (blocking and streaming), clear."""
+
+import json
+from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session as OrmSession
 
 from ..config import get_settings
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..deps import get_current_user
 from ..limiter import CHAT_LIMIT, limiter
 from ..models import ChatMessage, User
@@ -16,6 +20,17 @@ from ..services.stats import local_today
 
 router = APIRouter(tags=["chat"])
 settings = get_settings()
+
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    # Tells nginx (and friends) not to buffer the stream into one response.
+    "X-Accel-Buffering": "no",
+}
+
+
+def _sse(event: str, payload: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 def _history_for_model(db: OrmSession, user_id: int) -> list[dict]:
@@ -98,6 +113,103 @@ def send_message(
         user_message=ChatMessageOut.model_validate(user_message),
         assistant_message=ChatMessageOut.model_validate(assistant_message),
     )
+
+
+@router.post(
+    "/chat/messages/stream", response_model=None, status_code=status.HTTP_200_OK
+)
+@limiter.limit(CHAT_LIMIT)
+def stream_message(
+    request: Request,
+    payload: ChatSendIn,
+    user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    llm: LLMClient = Depends(get_llm_client),
+) -> StreamingResponse:
+    """Same contract as ``send_message``, but pushes the reply as it is produced.
+
+    Events: ``meta`` (saved user message) → ``delta``* (incremental text) →
+    ``done`` (saved assistant message). Errors after the stream starts are sent
+    as ``error`` because the status code can no longer change.
+    """
+    user_message = ChatMessage(user_id=user.id, role="user", content=payload.content)
+    db.add(user_message)
+    db.flush()
+
+    context = build_context(db, user, local_today(user.timezone))
+    history = _history_for_model(db, user.id)
+    db.commit()
+    db.refresh(user_message)
+    user_payload = ChatMessageOut.model_validate(user_message).model_dump(mode="json")
+
+    return StreamingResponse(
+        _reply_events(user.id, user_payload, history, context, llm),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
+    )
+
+
+def _persist_assistant(user_id: int, content: str, generated_by: str) -> dict:
+    """Save the reply on its own session — the request session may be gone."""
+    with SessionLocal() as session:
+        message = ChatMessage(
+            user_id=user_id,
+            role="assistant",
+            content=content,
+            generated_by=generated_by,
+        )
+        session.add(message)
+        session.flush()
+        _trim_storage(session, user_id)
+        session.commit()
+        session.refresh(message)
+        return ChatMessageOut.model_validate(message).model_dump(mode="json")
+
+
+def _reply_events(
+    user_id: int,
+    user_payload: dict,
+    history: list[dict],
+    context: dict,
+    llm: LLMClient,
+) -> Iterator[str]:
+    """SSE event stream for one reply.
+
+    Closing this generator early — which is what happens when the client hangs
+    up — still saves whatever was already produced.
+    """
+    buffer: list[str] = []
+    generated_by = "llm"
+    finished = False
+    yield _sse("meta", {"user_message": user_payload})
+
+    try:
+        try:
+            for chunk in llm.chat_stream(history, context):
+                buffer.append(chunk)
+                yield _sse("delta", {"text": chunk})
+        except LLMError as exc:
+            if buffer:
+                # Mid-stream failure: keep what the model produced, never
+                # splice a rule-based reply onto a half-finished answer.
+                yield _sse("error", {"detail": f"生成中断：{exc}"})
+                return
+            generated_by = "rules"
+            buffer.append(fallback_reply(context))
+            yield _sse("delta", {"text": buffer[0]})
+
+        if not buffer:
+            yield _sse("error", {"detail": "模型未返回内容"})
+            return
+
+        saved = _persist_assistant(user_id, "".join(buffer), generated_by)
+        finished = True
+        yield _sse("done", {"assistant_message": saved})
+    finally:
+        # The client went away before ``done``: keep what was generated so far
+        # instead of dropping it, and never write an empty assistant message.
+        if not finished and buffer:
+            _persist_assistant(user_id, "".join(buffer), generated_by)
 
 
 @router.delete("/chat/messages", status_code=status.HTTP_204_NO_CONTENT)

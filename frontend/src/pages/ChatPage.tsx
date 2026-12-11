@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api'
+import { api, streamSse, ApiError } from '../api'
 import type { ChatMessage, ChatReply } from '../types'
 import { Button, Card, ErrorText, Loading } from '../components/ui'
 
@@ -12,7 +12,13 @@ const QUICK_PROMPTS = [
   '哪部分内容我掌握得最差？',
 ]
 
-function MessageBubble({ message }: { message: ChatMessage }) {
+function MessageBubble({
+  message,
+  streaming = false,
+}: {
+  message: ChatMessage
+  streaming?: boolean
+}) {
   const isUser = message.role === 'user'
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -24,7 +30,13 @@ function MessageBubble({ message }: { message: ChatMessage }) {
         }`}
       >
         {message.content}
-        {!isUser && message.generated_by === 'rules' && (
+        {streaming && (
+          <span
+            aria-hidden
+            className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-slate-400"
+          />
+        )}
+        {!isUser && !streaming && message.generated_by === 'rules' && (
           <span className="mt-2 block text-[11px] text-slate-400">
             AI 服务不可用，以上为规则生成
           </span>
@@ -34,31 +46,24 @@ function MessageBubble({ message }: { message: ChatMessage }) {
   )
 }
 
+interface Pending {
+  user: ChatMessage
+  assistant: ChatMessage
+}
+
 export function ChatPage() {
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const [draft, setDraft] = useState('')
+  const [pending, setPending] = useState<Pending | null>(null)
+  const [error, setError] = useState<unknown>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const autoSent = useRef(false)
+  const abortRef = useRef<AbortController | null>(null)
 
   const messagesQuery = useQuery({
     queryKey: ['chat', 'messages'],
     queryFn: () => api<ChatMessage[]>('/api/chat/messages'),
-  })
-
-  const sendMutation = useMutation({
-    mutationFn: (content: string) =>
-      api<ChatReply>('/api/chat/messages', {
-        method: 'POST',
-        body: JSON.stringify({ content }),
-      }),
-    onSuccess: (reply) => {
-      queryClient.setQueryData<ChatMessage[]>(['chat', 'messages'], (old) => [
-        ...(old ?? []),
-        reply.user_message,
-        reply.assistant_message,
-      ])
-    },
   })
 
   const clearMutation = useMutation({
@@ -67,17 +72,128 @@ export function ChatPage() {
   })
 
   const messages = messagesQuery.data ?? []
-  const isBusy = sendMutation.isPending
+  const isBusy = pending !== null
+  // Mirrors `pending.user` so event handlers can read it without going through
+  // a state updater (updaters must stay pure — StrictMode calls them twice).
+  const pendingUserRef = useRef<ChatMessage | null>(null)
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })
-  }, [messages.length, isBusy])
+  }, [messages.length, pending?.assistant.content])
 
-  function send(content: string) {
-    const text = content.trim()
-    if (!text || isBusy) return
-    setDraft('')
-    sendMutation.mutate(text)
+  // Abandon the stream if the page unmounts mid-answer.
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  const commit = useCallback(
+    (user: ChatMessage, assistant: ChatMessage) => {
+      queryClient.setQueryData<ChatMessage[]>(['chat', 'messages'], (old) => [
+        ...(old ?? []),
+        user,
+        assistant,
+      ])
+    },
+    [queryClient],
+  )
+
+  const send = useCallback(
+    async (raw: string) => {
+      const text = raw.trim()
+      if (!text || abortRef.current) return
+
+      setDraft('')
+      setError(null)
+      const controller = new AbortController()
+      abortRef.current = controller
+
+      // Optimistic bubbles; replaced by the server's records as events arrive.
+      const optimisticUser: ChatMessage = {
+        id: -1,
+        role: 'user',
+        content: text,
+        generated_by: 'llm',
+        created_at: new Date().toISOString(),
+      }
+      pendingUserRef.current = optimisticUser
+      setPending({
+        user: optimisticUser,
+        assistant: {
+          id: -2,
+          role: 'assistant',
+          content: '',
+          generated_by: 'llm',
+          created_at: new Date().toISOString(),
+        },
+      })
+
+      try {
+        let sawDone = false
+        await streamSse(
+          '/api/chat/messages/stream',
+          {
+            method: 'POST',
+            body: JSON.stringify({ content: text }),
+            signal: controller.signal,
+          },
+          ({ event, data }) => {
+            if (event === 'meta') {
+              const saved = (data as { user_message: ChatMessage }).user_message
+              pendingUserRef.current = saved
+              setPending((prev) => (prev ? { ...prev, user: saved } : prev))
+            } else if (event === 'delta') {
+              const chunk = (data as { text: string }).text
+              setPending((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      assistant: {
+                        ...prev.assistant,
+                        content: prev.assistant.content + chunk,
+                      },
+                    }
+                  : prev,
+              )
+            } else if (event === 'done') {
+              const saved = (data as { assistant_message: ChatMessage })
+                .assistant_message
+              sawDone = true
+              commit(pendingUserRef.current ?? optimisticUser, saved)
+              setPending(null)
+            } else if (event === 'error') {
+              setError(new Error((data as { detail: string }).detail))
+            }
+          },
+        )
+        if (!sawDone) {
+          // Cut short: re-read the server's version of the truth.
+          await queryClient.invalidateQueries({ queryKey: ['chat', 'messages'] })
+        }
+      } catch (err) {
+        if (controller.signal.aborted) {
+          await queryClient.invalidateQueries({ queryKey: ['chat', 'messages'] })
+        } else if (
+          err instanceof ApiError &&
+          (err.status === 404 || err.status === 405)
+        ) {
+          // Backend without the streaming route — fall back to the blocking one.
+          const reply = await api<ChatReply>('/api/chat/messages', {
+            method: 'POST',
+            body: JSON.stringify({ content: text }),
+          })
+          commit(reply.user_message, reply.assistant_message)
+        } else {
+          setError(err)
+        }
+      } finally {
+        abortRef.current = null
+        pendingUserRef.current = null
+        setPending(null)
+      }
+    },
+    [commit, queryClient],
+  )
+
+  function stop() {
+    abortRef.current?.abort()
   }
 
   // 从看板的快捷提问跳进来时，带着 ?q= 直接发一次。
@@ -86,9 +202,8 @@ export function ChatPage() {
     if (!question || autoSent.current || messagesQuery.isLoading || isBusy) return
     autoSent.current = true
     setSearchParams({}, { replace: true })
-    send(question)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams, messagesQuery.isLoading, isBusy])
+    void send(question)
+  }, [searchParams, messagesQuery.isLoading, isBusy, setSearchParams, send])
 
   return (
     <div className="mx-auto flex h-[calc(100vh-6rem)] max-w-3xl flex-col gap-3">
@@ -101,7 +216,7 @@ export function ChatPage() {
         </div>
         <Button
           variant="ghost"
-          disabled={messages.length === 0 || clearMutation.isPending}
+          disabled={messages.length === 0 || clearMutation.isPending || isBusy}
           onClick={() => clearMutation.mutate()}
         >
           清空对话
@@ -112,7 +227,7 @@ export function ChatPage() {
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {messagesQuery.isLoading && <Loading />}
 
-          {!messagesQuery.isLoading && messages.length === 0 && (
+          {!messagesQuery.isLoading && messages.length === 0 && !pending && (
             <div className="space-y-3 py-6 text-center">
               <p className="text-sm text-slate-500">问点什么吧，比如：</p>
               <div className="flex flex-wrap justify-center gap-2">
@@ -120,7 +235,7 @@ export function ChatPage() {
                   <button
                     key={prompt}
                     type="button"
-                    onClick={() => send(prompt)}
+                    onClick={() => void send(prompt)}
                     className="rounded-full border border-slate-200 px-3 py-1.5 text-xs text-slate-600 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent"
                   >
                     {prompt}
@@ -134,44 +249,58 @@ export function ChatPage() {
             <MessageBubble key={message.id} message={message} />
           ))}
 
-          {isBusy && (
-            <div className="flex justify-start">
-              <div className="rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white px-3.5 py-2.5 text-sm text-slate-400">
-                正在思考…
-              </div>
-            </div>
+          {pending && (
+            <>
+              <MessageBubble message={pending.user} />
+              {pending.assistant.content ? (
+                <MessageBubble message={pending.assistant} streaming />
+              ) : (
+                <div className="flex justify-start">
+                  <div className="rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white px-3.5 py-2.5 text-sm text-slate-400">
+                    正在思考…
+                  </div>
+                </div>
+              )}
+            </>
           )}
 
           <div ref={bottomRef} />
         </div>
 
         <ErrorText error={messagesQuery.error} />
-        <ErrorText error={sendMutation.error} />
+        <ErrorText error={error} />
         <ErrorText error={clearMutation.error} />
 
         <form
           className="mt-3 flex items-end gap-2"
           onSubmit={(event) => {
             event.preventDefault()
-            send(draft)
+            void send(draft)
           }}
         >
           <textarea
             value={draft}
             rows={2}
+            disabled={isBusy}
             placeholder="输入你的问题，Enter 发送，Shift+Enter 换行"
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault()
-                send(draft)
+                void send(draft)
               }
             }}
-            className="min-w-0 flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent-border/60"
+            className="min-w-0 flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent-border/60 disabled:bg-slate-50 disabled:text-slate-400"
           />
-          <Button type="submit" disabled={isBusy || draft.trim() === ''}>
-            {isBusy ? '发送中…' : '发送'}
-          </Button>
+          {isBusy ? (
+            <Button type="button" variant="ghost" onClick={stop}>
+              停止生成
+            </Button>
+          ) : (
+            <Button type="submit" disabled={draft.trim() === ''}>
+              发送
+            </Button>
+          )}
         </form>
       </Card>
     </div>
