@@ -77,6 +77,41 @@ def _owned_task(db: OrmSession, user: User, task_id: int) -> PlanTask:
     return task
 
 
+def _validate_task_refs(
+    db: OrmSession,
+    exam: Exam,
+    subject_id: int | None,
+    chapter_id: int | None,
+) -> None:
+    """Reject subject/chapter references that do not belong to ``exam``.
+
+    ``exam`` is already ownership-checked by the caller, so matching on
+    ``exam_id`` is enough to keep references inside the user's own data.
+    """
+    if subject_id is not None:
+        subject = db.get(Subject, subject_id)
+        if subject is None or subject.exam_id != exam.id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="科目不属于该考试"
+            )
+
+    if chapter_id is not None:
+        chapter = db.get(Chapter, chapter_id)
+        if chapter is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="章节不存在"
+            )
+        chapter_subject = db.get(Subject, chapter.subject_id)
+        if chapter_subject is None or chapter_subject.exam_id != exam.id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="章节不属于该考试"
+            )
+        if subject_id is not None and chapter.subject_id != subject_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="章节不属于该科目"
+            )
+
+
 def _plan_out(db: OrmSession, exam_id: int) -> PlanOut:
     tasks = db.scalars(
         select(PlanTask)
@@ -284,9 +319,11 @@ def delete_chapter(
     user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
 ) -> Response:
-    chapter, _subject, _exam = _owned_chapter(db, user, chapter_id)
+    chapter, _subject, exam = _owned_chapter(db, user, chapter_id)
     references = db.scalar(
-        select(func.count()).select_from(PlanTask).where(PlanTask.chapter_id == chapter.id)
+        select(func.count())
+        .select_from(PlanTask)
+        .where(PlanTask.chapter_id == chapter.id, PlanTask.exam_id == exam.id)
     )
     if references and not confirm:
         raise HTTPException(
@@ -295,7 +332,11 @@ def delete_chapter(
         )
     if references:
         # spec：确认后一并移除引用该章节的计划任务（打卡记录保留，task_id 置空）
-        db.execute(delete(PlanTask).where(PlanTask.chapter_id == chapter.id))
+        db.execute(
+            delete(PlanTask).where(
+                PlanTask.chapter_id == chapter.id, PlanTask.exam_id == exam.id
+            )
+        )
     db.delete(chapter)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -326,18 +367,7 @@ def create_task(
     db: OrmSession = Depends(get_db),
 ) -> PlanTaskOut:
     exam = _owned_exam(db, user, exam_id)
-    if payload.subject_id is not None:
-        subject = db.get(Subject, payload.subject_id)
-        if subject is None or subject.exam_id != exam.id:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="科目不属于该考试"
-            )
-    if payload.chapter_id is not None:
-        chapter = db.get(Chapter, payload.chapter_id)
-        if chapter is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="章节不存在"
-            )
+    _validate_task_refs(db, exam, payload.subject_id, payload.chapter_id)
     task = PlanTask(
         exam_id=exam.id,
         subject_id=payload.subject_id,
@@ -366,6 +396,11 @@ def update_task(
     if "status" in data and data["status"] not in {"pending", "done"}:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="状态取值非法"
+        )
+    if "subject_id" in data or "chapter_id" in data:
+        exam = db.get(Exam, task.exam_id)
+        _validate_task_refs(
+            db, exam, data.get("subject_id"), data.get("chapter_id")
         )
     for field, value in data.items():
         setattr(task, field, value)
