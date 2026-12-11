@@ -28,6 +28,8 @@ class Settings(BaseSettings):
 
     frontend_base_url: str = "http://localhost:5173"
     cors_origins: str = "http://localhost:5173"
+    # Regex for origins whose host changes per deploy (Vercel preview/production URLs).
+    cors_origin_regex: str = ""
     # Optional: serve the built SPA from this directory (single-origin demo/self-host).
     serve_frontend_dir: str = ""
 
@@ -64,6 +66,11 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def cors_origin_regex_or_none(self) -> str | None:
+        """Optional regex for origins that change per deploy (e.g. Vercel preview URLs)."""
+        return self.cors_origin_regex or None
 
     @property
     def is_sqlite(self) -> bool:

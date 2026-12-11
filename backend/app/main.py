@@ -14,6 +14,7 @@ from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 
 from .config import get_settings
+from .csrf import OriginCheckMiddleware
 from .db import create_all, engine
 from .jobs.nightly import run_nightly, seconds_until_next_run
 from .jobs.reminders import run_reminders
@@ -78,10 +79,16 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex_or_none,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Added after CORS so it sits inside the security-header wrapper (403 responses
+# still get the headers) but before the router. Only unsafe methods are checked,
+# so CORS preflight (OPTIONS) passes through untouched.
+app.add_middleware(OriginCheckMiddleware)
 
 
 @app.middleware("http")
