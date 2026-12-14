@@ -132,17 +132,80 @@ export interface Dashboard {
   trend: TrendPoint[]
 }
 
+export interface Citation {
+  document_id: number
+  title: string
+  chunk_index: number | null
+  score: number | null
+  section_index: number | null
+  section_heading: string | null
+}
+
 export interface ChatMessage {
   id: number
   role: 'user' | 'assistant'
   content: string
   generated_by: 'llm' | 'rules'
+  citations: Citation[]
   created_at: string
 }
 
 export interface ChatReply {
   user_message: ChatMessage
   assistant_message: ChatMessage
+}
+
+export type ChunkMode = 'auto' | 'parent-child' | 'custom'
+export type ChunkPreset = 'fine' | 'standard' | 'coarse'
+
+export interface KnowledgeDocument {
+  id: number
+  title: string
+  source_type: 'upload' | 'paste'
+  filename: string | null
+  char_count: number
+  chunk_count: number
+  chunk_mode: ChunkMode
+  chunk_preset: ChunkPreset | null
+  revision: number
+  has_manual_edits: boolean
+  created_at: string
+}
+
+export interface KnowledgeChunk {
+  id: number
+  chunk_index: number
+  content: string
+  char_count: number
+  section_index: number | null
+  section_heading: string | null
+}
+
+export interface KnowledgeSection {
+  section_index: number
+  section_heading: string | null
+  chunks: KnowledgeChunk[]
+}
+
+export interface KnowledgeDetail extends KnowledgeDocument {
+  chunks: KnowledgeChunk[]
+  sections: KnowledgeSection[]
+}
+
+export interface KnowledgeSearchHit {
+  chunk_id: number
+  document_id: number
+  title: string
+  chunk_index: number
+  content: string
+  score: number
+  section_index: number | null
+  section_heading: string | null
+}
+
+export interface KnowledgeSearchResult {
+  query: string
+  hits: KnowledgeSearchHit[]
 }
 
 export interface Settings {

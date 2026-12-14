@@ -1,10 +1,13 @@
 import json
+from datetime import datetime
 
 from sqlalchemy import select
 
 from app.db import SessionLocal
 from app.models import ChatMessage, User
+from app.routers import chat as chat_router
 from app.routers.chat import _reply_events
+from app.schemas import ChatMessageOut
 from app.services.chat import build_context
 from app.services.stats import local_today
 from tests.utils import create_exam, create_subject, create_task, register
@@ -31,7 +34,7 @@ def read_events(response) -> list[tuple[str, dict]]:
     return parse_events(response.text)
 
 
-def drain_and_close(fake_llm, after_event: str) -> list[tuple[str, dict]]:
+def drain_and_close(fake_llm, after_event: str, **kwargs) -> list[tuple[str, dict]]:
     """Consume the reply stream and close it early, like a hanging-up client.
 
     ``TestClient`` always drains the full body, so it cannot express a client
@@ -47,7 +50,7 @@ def drain_and_close(fake_llm, after_event: str) -> list[tuple[str, dict]]:
         db.commit()
 
     events: list[tuple[str, dict]] = []
-    stream = _reply_events(user_id, {"id": 0}, [], context, fake_llm["client"])
+    stream = _reply_events(user_id, {"id": 0}, [], context, fake_llm["client"], **kwargs)
     try:
         for raw in stream:
             events.extend(parse_events(raw))
@@ -237,3 +240,258 @@ def test_stream_messages_are_isolated_between_users(client, fake_llm):
 
     register(client, email="b@example.com")
     assert client.get("/api/chat/messages").json() == []
+
+
+# --------------------------------------------------------------------------- knowledge retrieval
+
+
+def _paste(client, title: str, content: str):
+    response = client.post(
+        "/api/knowledge/documents/text", json={"title": title, "content": content}
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_reply_is_grounded_on_knowledge_hits(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法包括直接法和间接法。")
+
+    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+    citations = body["assistant_message"]["citations"]
+    assert citations and citations[0]["title"] == "会计讲义"
+    assert citations[0]["chunk_index"] == 0
+    assert "现金流量表" in fake_llm["client"].chat_calls[-1]["references"]
+
+
+def test_reply_without_hits_cites_nothing(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法。")
+
+    body = client.post("/api/chat/messages", json={"content": "量子力学怎么学？"}).json()
+    assert body["assistant_message"]["citations"] == []
+    assert fake_llm["client"].chat_calls[-1]["references"] == ""
+
+
+def test_reply_without_documents_skips_retrieval(client, fake_llm):
+    register(client)
+
+    body = client.post("/api/chat/messages", json={"content": "今天学什么？"}).json()
+    assert body["assistant_message"]["citations"] == []
+    assert fake_llm["client"].chat_calls[-1]["references"] == ""
+
+
+def test_use_knowledge_false_skips_retrieval(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法。")
+
+    body = client.post(
+        "/api/chat/messages",
+        json={"content": "现金流量表怎么编制？", "use_knowledge": False},
+    ).json()
+    assert body["assistant_message"]["citations"] == []
+    assert fake_llm["client"].chat_calls[-1]["references"] == ""
+
+
+def test_retrieval_failure_does_not_break_the_reply(client, fake_llm, monkeypatch):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法。")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("索引坏了")
+
+    monkeypatch.setattr(chat_router, "search", boom)
+    response = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    assert response.status_code == 201, response.text
+    assert response.json()["assistant_message"]["citations"] == []
+
+
+def test_rule_fallback_reply_cites_nothing(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法。")
+    fake_llm["client"].fail = True
+
+    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+    assert body["assistant_message"]["generated_by"] == "rules"
+    assert body["assistant_message"]["citations"] == []
+
+
+def test_citations_are_returned_in_history(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法。")
+    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+
+    history = client.get("/api/chat/messages").json()
+    assert history[1]["citations"][0]["title"] == "会计讲义"
+
+
+def test_history_tolerates_legacy_null_citations():
+    """Pre-upgrade rows hold NULL; serialising one must not raise.
+
+    ``create_all`` makes the column NOT NULL, so the legacy shape can only be
+    built through the response model directly.
+    """
+    legacy = ChatMessage(
+        id=1,
+        user_id=1,
+        role="user",
+        content="旧消息",
+        generated_by="llm",
+        citations=None,
+        created_at=datetime.now(),
+    )
+
+    out = ChatMessageOut.model_validate(legacy)
+    assert out.citations == []
+
+
+def test_stream_reply_carries_citations(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法。")
+
+    events = read_events(
+        client.post("/api/chat/messages/stream", json={"content": "现金流量表怎么编制？"})
+    )
+    saved = events[-1][1]["assistant_message"]
+    assert saved["citations"][0]["title"] == "会计讲义"
+
+
+def test_stream_rule_fallback_cites_nothing(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法。")
+    fake_llm["client"].fail = True
+
+    events = read_events(
+        client.post("/api/chat/messages/stream", json={"content": "现金流量表怎么编制？"})
+    )
+    saved = events[-1][1]["assistant_message"]
+    assert saved["generated_by"] == "rules"
+    assert saved["citations"] == []
+
+
+def test_stream_partial_reply_keeps_citations(client, fake_llm):
+    register(client)
+    citations = [
+        {"document_id": 1, "title": "会计讲义", "chunk_index": 0, "score": 0.5}
+    ]
+    drain_and_close(fake_llm, after_event="delta", citations=citations)
+
+    history = client.get("/api/chat/messages").json()
+    assert history[1]["content"] == "已收到 "
+    assert history[1]["citations"][0]["title"] == "会计讲义"
+
+
+def test_citations_do_not_leak_between_users(client, fake_llm):
+    register(client, email="a@example.com")
+    _paste(client, "A 的讲义", "A 的现金流量表笔记")
+    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    client.post("/api/auth/logout")
+
+    register(client, email="b@example.com")
+    assert client.get("/api/chat/messages").json() == []
+
+
+# --------------------------------------------------------------------------- parent-child injection
+
+
+def _paste_mode(client, title: str, content: str, **extra):
+    response = client.post(
+        "/api/knowledge/documents/text",
+        json={"title": title, "content": content, **extra},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _four_sections() -> str:
+    return "\n\n".join(
+        f"## 第 {index} 章\n\n第 {index} 章讲解现金流量表的编制方法。" for index in range(1, 5)
+    )
+
+
+def test_parent_section_is_injected_once_per_section(client, fake_llm):
+    register(client)
+    body = "## 一章\n\n" + ("现金流量表" * 60) + "\n\n" + ("现金流量表的编制" * 40)
+    _paste_mode(client, "讲义", body, chunk_mode="parent-child", chunk_preset="fine")
+
+    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+
+    references = fake_llm["client"].chat_calls[-1]["references"]
+    assert references.count("【讲义 › 一章】") == 1
+
+
+def test_only_three_parent_sections_are_injected(client, fake_llm):
+    register(client)
+    _paste_mode(client, "讲义", _four_sections(), chunk_mode="parent-child")
+
+    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+
+    citations = body["assistant_message"]["citations"]
+    assert len(citations) == 3
+    assert len({item["section_index"] for item in citations}) == 3
+
+
+def test_parent_citations_carry_the_section(client, fake_llm):
+    register(client)
+    _paste_mode(client, "讲义", _four_sections(), chunk_mode="parent-child")
+
+    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+
+    citation = body["assistant_message"]["citations"][0]
+    assert citation["title"] == "讲义"
+    assert citation["section_index"] is not None
+    assert citation["section_heading"].startswith("第 ")
+    assert citation["chunk_index"] is None
+
+
+def test_long_parent_section_is_truncated_and_marked(client, fake_llm):
+    register(client)
+    body = "## 长章\n\n" + ("现金流量表的编制方法" * 200)
+    _paste_mode(client, "讲义", body, chunk_mode="parent-child", chunk_preset="coarse")
+
+    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+
+    references = fake_llm["client"].chat_calls[-1]["references"]
+    assert "内容已截断" in references
+
+
+def test_auto_mode_still_injects_individual_chunks(client, fake_llm):
+    register(client)
+    _paste(client, "会计讲义", "现金流量表的编制方法包括直接法和间接法。")
+
+    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+
+    citation = body["assistant_message"]["citations"][0]
+    assert citation["chunk_index"] == 0
+    assert citation["section_index"] is None
+    assert "片段 #0" in fake_llm["client"].chat_calls[-1]["references"]
+
+
+def test_parent_injection_respects_the_total_budget(client, fake_llm):
+    register(client)
+    body = "\n\n".join(
+        f"## 第 {index} 章\n\n" + ("现金流量表的编制方法" * 90) for index in range(1, 5)
+    )
+    _paste_mode(client, "讲义", body, chunk_mode="parent-child", chunk_preset="coarse")
+
+    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+
+    references = fake_llm["client"].chat_calls[-1]["references"]
+    assert len(references) <= 3000 + 200
+
+
+def test_stream_and_blocking_paths_cite_the_same_way(client, fake_llm):
+    register(client)
+    _paste_mode(client, "讲义", _four_sections(), chunk_mode="parent-child")
+
+    blocking = client.post(
+        "/api/chat/messages", json={"content": "现金流量表怎么编制？"}
+    ).json()
+    events = read_events(
+        client.post(
+            "/api/chat/messages/stream", json={"content": "现金流量表怎么编制？"}
+        )
+    )
+
+    streamed = events[-1][1]["assistant_message"]["citations"]
+    assert streamed == blocking["assistant_message"]["citations"]

@@ -29,6 +29,67 @@ curl -b cookies.txt http://localhost:8000/api/chat/context
 
 `generated_by` 为 `llm` 表示模型生成，`rules` 表示模型不可用时的规则兜底。
 
+## 知识库检索增强
+
+发送消息时，后端先用消息内容在考生自己的知识库里检索片段（见 `docs/knowledge-base.md`），
+把命中片段作为参考资料拼进 system prompt，再交给模型。流式与非流式接口行为一致。
+
+请求体可带 `use_knowledge`（布尔，默认 `true`）：
+
+```bash
+# 本条消息不检索知识库
+curl -b cookies.txt -X POST http://localhost:8000/api/chat/messages \
+  -H 'Content-Type: application/json' \
+  -d '{"content":"现金流量表怎么编制？","use_knowledge":false}'
+```
+
+助手消息新增 `citations` 字段，记录这次回答引用了哪些知识库来源；没有引用时为空数组：
+
+```json
+{
+  "id": 12,
+  "role": "assistant",
+  "content": "…",
+  "generated_by": "llm",
+  "citations": [
+    {
+      "document_id": 3,
+      "title": "会计讲义",
+      "chunk_index": 0,
+      "score": 0.62,
+      "section_index": null,
+      "section_heading": null
+    }
+  ],
+  "created_at": "…"
+}
+```
+
+引用来源按文档的分段模式给出两种结构（见 `docs/knowledge-base.md`）：
+
+- **父子分段**：按父段记录，`section_index` 与 `section_heading` 有值，`chunk_index` 与 `score` 为 `null`。
+- **其他模式**：按片段记录，`chunk_index` 与 `score` 有值，两个 `section_*` 字段为 `null`。
+
+前端按字段渲染标签，缺字段时回退到片段标签。
+
+行为约定：
+
+- **无命中**：知识库为空、检索没有命中或检索出错时，不注入任何参考资料，回答照常返回，
+  `citations` 为空。检索出错只记日志，不会让发送失败。
+- **降级**：模型不可用走规则回复时，`citations` 为空——规则回复没有用到片段。
+- **中断**：流式回答被客户端中断时，已生成的部分连同 `citations` 一起落库。
+- **隔离**：检索与引用来源都按 `user_id` 过滤，不会出现其他用户的文档。
+
+注入内容的规模分两条路径：
+
+- **片段级**（自动 / 自定义模式）：由 `KB_SEARCH_TOP_K`（条数，默认 5）、`KB_SNIPPET_CHARS`
+  （单片段字符数，默认 400）与 `KB_CONTEXT_CHARS`（总字符数，默认 2000）三重截断控制。
+- **父段级**（父子分段）：命中片段所属父段的全部片段按序拼接后注入，同一父段只注入一次；
+  最多注入 3 个父段，单个父段截断到 1200 字符，参考资料总长不超过 3000 字符。
+  被截断的父段在参考资料里标注「内容已截断」。
+
+两条路径都按检索相关度顺序追加，装不下的块直接结束列表，不会让更不相关的片段插队。
+
 ## 流式发送（SSE）
 
 `POST /api/chat/messages/stream`，`Content-Type: text/event-stream`。语义与上面的非流式接口一致

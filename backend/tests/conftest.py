@@ -18,6 +18,7 @@ from app.emailer import EmailSender, get_email_sender  # noqa: E402
 from app.limiter import limiter  # noqa: E402
 from app.main import app  # noqa: E402
 from app.schemas import DraftChapter, DraftSubject, DraftTask, PlanDraft  # noqa: E402
+from app.services.knowledge import FTS_TABLE, ensure_schema, fts_enabled  # noqa: E402
 from app.services.llm import LLMError, get_llm_client  # noqa: E402
 
 
@@ -59,13 +60,15 @@ class FakeLLM:
             raise LLMError("模拟失败")
         return {int(t["task_id"]): "按计划推进即可" for t in tasks}
 
-    def chat(self, history: list[dict], context: dict) -> str:
+    def chat(self, history: list[dict], context: dict, references: str = "") -> str:
         if self.fail:
             raise LLMError("模拟失败")
-        self.chat_calls.append({"history": history, "context": context})
+        self.chat_calls.append(
+            {"history": history, "context": context, "references": references}
+        )
         return f"已收到 {len(history)} 条上下文"
 
-    def chat_stream(self, history: list[dict], context: dict):
+    def chat_stream(self, history: list[dict], context: dict, references: str = ""):
         """Emit the reply in two chunks.
 
         ``fail_after`` simulates a mid-stream break; ``gate`` (a threading.Event)
@@ -73,7 +76,9 @@ class FakeLLM:
         """
         if self.fail:
             raise LLMError("模拟失败")
-        self.chat_calls.append({"history": history, "context": context})
+        self.chat_calls.append(
+            {"history": history, "context": context, "references": references}
+        )
         yield "已收到 "
         if self.fail_after:
             raise LLMError("模拟流中断")
@@ -89,10 +94,10 @@ class BoomLLM(FakeLLM):
     def generate_reasons(self, tasks: list[dict]) -> dict[int, str]:
         raise LLMError("模拟失败")
 
-    def chat(self, history: list[dict], context: dict) -> str:
+    def chat(self, history: list[dict], context: dict, references: str = "") -> str:
         raise LLMError("模拟失败")
 
-    def chat_stream(self, history: list[dict], context: dict):
+    def chat_stream(self, history: list[dict], context: dict, references: str = ""):
         raise LLMError("模拟失败")
         yield  # pragma: no cover - makes this a generator
 
@@ -101,6 +106,12 @@ class BoomLLM(FakeLLM):
 def fresh_db():
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
+    # The FTS5 index is a virtual table, so drop_all leaves it (and its rows)
+    # behind; recreate it and empty it to keep tests isolated.
+    ensure_schema(engine)
+    if fts_enabled():
+        with engine.begin() as connection:
+            connection.exec_driver_sql(f"DELETE FROM {FTS_TABLE}")
     reset = getattr(limiter, "reset", None)
     if callable(reset):
         reset()

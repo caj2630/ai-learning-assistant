@@ -298,6 +298,21 @@ class DashboardOut(BaseModel):
 # ---------------------------------------------------------------------------
 # AI chat
 # ---------------------------------------------------------------------------
+class CitationOut(BaseModel):
+    """One knowledge-base source a reply was grounded on.
+
+    Parent-child documents cite a whole section (``section_index`` /
+    ``section_heading``); every other mode cites a single chunk.
+    """
+
+    document_id: int
+    title: str
+    chunk_index: int | None = None
+    score: float | None = None
+    section_index: int | None = None
+    section_heading: str | None = None
+
+
 class ChatMessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -305,11 +320,20 @@ class ChatMessageOut(BaseModel):
     role: str
     content: str
     generated_by: str
+    citations: list[CitationOut] = []
     created_at: datetime
+
+    @field_validator("citations", mode="before")
+    @classmethod
+    def _null_citations_as_empty(cls, value: object) -> object:
+        """Legacy rows have NULL here; serialise them as "no sources"."""
+        return [] if value is None else value
 
 
 class ChatSendIn(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
+    # Opt out per message; retrieval is skipped entirely when false.
+    use_knowledge: bool = True
 
     @field_validator("content")
     @classmethod
@@ -323,6 +347,116 @@ class ChatSendIn(BaseModel):
 class ChatReplyOut(BaseModel):
     user_message: ChatMessageOut
     assistant_message: ChatMessageOut
+
+
+# ---------------------------------------------------------------------------
+# Knowledge base
+# ---------------------------------------------------------------------------
+class KnowledgeDocumentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    source_type: str
+    filename: str | None = None
+    char_count: int
+    chunk_count: int
+    chunk_mode: str = "auto"
+    chunk_preset: str | None = None
+    revision: int = 1
+    has_manual_edits: bool = False
+    created_at: datetime
+
+
+class KnowledgeChunkOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    chunk_index: int
+    content: str
+    char_count: int
+    section_index: int | None = None
+    section_heading: str | None = None
+
+
+class KnowledgeSectionOut(BaseModel):
+    section_index: int
+    section_heading: str | None = None
+    chunks: list[KnowledgeChunkOut] = []
+
+
+class KnowledgeDetailOut(KnowledgeDocumentOut):
+    chunks: list[KnowledgeChunkOut] = []
+    # Populated for parent-child documents; empty otherwise.
+    sections: list[KnowledgeSectionOut] = []
+
+
+class KnowledgeTextIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1)
+    chunk_mode: str | None = None
+    chunk_preset: str | None = None
+
+    @field_validator("title", "content")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("内容不能为空")
+        return stripped
+
+
+class ChunkEditIn(BaseModel):
+    content: str
+    revision: int = Field(ge=1)
+
+
+class ChunkSplitIn(BaseModel):
+    position: int = Field(ge=1)
+    revision: int = Field(ge=1)
+
+
+class ChunkMergeIn(BaseModel):
+    left_index: int = Field(ge=0)
+    right_index: int = Field(ge=0)
+    revision: int = Field(ge=1)
+
+
+class RechunkIn(BaseModel):
+    chunk_mode: str | None = None
+    chunk_preset: str | None = None
+    confirm_discard_edits: bool = False
+    revision: int = Field(ge=1)
+
+
+class KnowledgeSearchIn(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+    top_k: int | None = None
+    document_ids: list[int] | None = None
+
+    @field_validator("query")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("查询内容不能为空")
+        return stripped
+
+
+class KnowledgeSearchHit(BaseModel):
+    chunk_id: int
+    document_id: int
+    title: str
+    chunk_index: int
+    content: str
+    score: float
+    section_index: int | None = None
+    section_heading: str | None = None
+
+
+class KnowledgeSearchOut(BaseModel):
+    query: str
+    hits: list[KnowledgeSearchHit]
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ import { ProtectedRoute } from './components/ProtectedRoute'
 import { ChatPage } from './pages/ChatPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ForgotPage } from './pages/ForgotPage'
+import { KnowledgePage } from './pages/KnowledgePage'
 import { LoginPage } from './pages/LoginPage'
 import { LogPage } from './pages/LogPage'
 import { PlanPage } from './pages/PlanPage'
@@ -32,6 +33,7 @@ export default function App() {
         <Route path="/plan" element={<PlanPage />} />
         <Route path="/log" element={<LogPage />} />
         <Route path="/chat" element={<ChatPage />} />
+        <Route path="/knowledge" element={<KnowledgePage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Route>
 

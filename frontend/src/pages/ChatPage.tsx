@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, streamSse, ApiError } from '../api'
 import type { ChatMessage, ChatReply } from '../types'
 import { Button, Card, ErrorText, Loading } from '../components/ui'
+import { CitationList } from '../components/CitationList'
 
 const QUICK_PROMPTS = [
   '这周该优先复习哪一科？',
@@ -22,25 +23,28 @@ function MessageBubble({
   const isUser = message.role === 'user'
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-      <div
-        className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
-          isUser
-            ? 'rounded-br-sm bg-accent text-white'
-            : 'rounded-bl-sm border border-slate-200/80 bg-white text-slate-700'
-        }`}
-      >
-        {message.content}
-        {streaming && (
-          <span
-            aria-hidden
-            className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-slate-400"
-          />
-        )}
-        {!isUser && !streaming && message.generated_by === 'rules' && (
-          <span className="mt-2 block text-[11px] text-slate-400">
-            AI 服务不可用，以上为规则生成
-          </span>
-        )}
+      <div className="max-w-[85%]">
+        <div
+          className={`rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
+            isUser
+              ? 'rounded-br-sm bg-accent text-white'
+              : 'rounded-bl-sm border border-slate-200/80 bg-white text-slate-700'
+          }`}
+        >
+          {message.content}
+          {streaming && (
+            <span
+              aria-hidden
+              className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-slate-400"
+            />
+          )}
+          {!isUser && !streaming && message.generated_by === 'rules' && (
+            <span className="mt-2 block text-[11px] text-slate-400">
+              AI 服务不可用，以上为规则生成
+            </span>
+          )}
+        </div>
+        {!isUser && !streaming && <CitationList citations={message.citations} />}
       </div>
     </div>
   )
@@ -55,6 +59,7 @@ export function ChatPage() {
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const [draft, setDraft] = useState('')
+  const [useKnowledge, setUseKnowledge] = useState(true)
   const [pending, setPending] = useState<Pending | null>(null)
   const [error, setError] = useState<unknown>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -111,6 +116,7 @@ export function ChatPage() {
         role: 'user',
         content: text,
         generated_by: 'llm',
+        citations: [],
         created_at: new Date().toISOString(),
       }
       pendingUserRef.current = optimisticUser
@@ -121,6 +127,7 @@ export function ChatPage() {
           role: 'assistant',
           content: '',
           generated_by: 'llm',
+          citations: [],
           created_at: new Date().toISOString(),
         },
       })
@@ -131,7 +138,7 @@ export function ChatPage() {
           '/api/chat/messages/stream',
           {
             method: 'POST',
-            body: JSON.stringify({ content: text }),
+            body: JSON.stringify({ content: text, use_knowledge: useKnowledge }),
             signal: controller.signal,
           },
           ({ event, data }) => {
@@ -177,7 +184,7 @@ export function ChatPage() {
           // Backend without the streaming route — fall back to the blocking one.
           const reply = await api<ChatReply>('/api/chat/messages', {
             method: 'POST',
-            body: JSON.stringify({ content: text }),
+            body: JSON.stringify({ content: text, use_knowledge: useKnowledge }),
           })
           commit(reply.user_message, reply.assistant_message)
         } else {
@@ -189,7 +196,7 @@ export function ChatPage() {
         setPending(null)
       }
     },
-    [commit, queryClient],
+    [commit, queryClient, useKnowledge],
   )
 
   function stop() {
@@ -272,35 +279,47 @@ export function ChatPage() {
         <ErrorText error={clearMutation.error} />
 
         <form
-          className="mt-3 flex items-end gap-2"
+          className="mt-3 space-y-2"
           onSubmit={(event) => {
             event.preventDefault()
             void send(draft)
           }}
         >
-          <textarea
-            value={draft}
-            rows={2}
-            disabled={isBusy}
-            placeholder="输入你的问题，Enter 发送，Shift+Enter 换行"
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault()
-                void send(draft)
-              }
-            }}
-            className="min-w-0 flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent-border/60 disabled:bg-slate-50 disabled:text-slate-400"
-          />
-          {isBusy ? (
-            <Button type="button" variant="ghost" onClick={stop}>
-              停止生成
-            </Button>
-          ) : (
-            <Button type="submit" disabled={draft.trim() === ''}>
-              发送
-            </Button>
-          )}
+          <label className="flex items-center gap-2 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={useKnowledge}
+              disabled={isBusy}
+              onChange={(event) => setUseKnowledge(event.target.checked)}
+              className="h-4 w-4 accent-[var(--color-accent)]"
+            />
+            引用知识库作答
+          </label>
+          <div className="flex items-end gap-2">
+            <textarea
+              value={draft}
+              rows={2}
+              disabled={isBusy}
+              placeholder="输入你的问题，Enter 发送，Shift+Enter 换行"
+              onChange={(event) => setDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.shiftKey) {
+                  event.preventDefault()
+                  void send(draft)
+                }
+              }}
+              className="min-w-0 flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent-border/60 disabled:bg-slate-50 disabled:text-slate-400"
+            />
+            {isBusy ? (
+              <Button type="button" variant="ghost" onClick={stop}>
+                停止生成
+              </Button>
+            ) : (
+              <Button type="submit" disabled={draft.trim() === ''}>
+                发送
+              </Button>
+            )}
+          </div>
         </form>
       </Card>
     </div>

@@ -166,7 +166,60 @@ class ChatMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     # "llm" | "rules" — only meaningful for assistant messages.
     generated_by: Mapped[str] = mapped_column(String(20), default="llm")
+    # Knowledge-base snippets the reply was grounded on; [] when none were used.
+    citations: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class KnowledgeDocument(Base):
+    __tablename__ = "knowledge_documents"
+    __table_args__ = (Index("ix_knowledge_documents_user_id_id", "user_id", "id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    # "upload" | "paste"
+    source_type: Mapped[str] = mapped_column(String(20), default="upload")
+    # Original file name for uploads; None for pasted text.
+    filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    char_count: Mapped[int] = mapped_column(Integer, default=0)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0)
+    # "auto" | "parent-child" | "custom" — how the document was segmented.
+    chunk_mode: Mapped[str] = mapped_column(String(20), default="auto")
+    # Preset name for "custom" / "parent-child"; None for "auto".
+    chunk_preset: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    # Bumped by every write; clients must send the current value or get 409.
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    # True once a chunk was edited / split / merged; rechunk needs confirmation.
+    has_manual_edits: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+    __table_args__ = (
+        Index("ix_knowledge_chunks_document_id_index", "document_id", "chunk_index"),
+        Index("ix_knowledge_chunks_user_id", "user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="CASCADE"), index=True
+    )
+    # Denormalised so retrieval filters by owner inside SQL, never in Python.
+    # The index is declared in __table_args__ to avoid a duplicate name clash.
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE")
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, default=0)
+    content: Mapped[str] = mapped_column(Text)
+    char_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Parent section this chunk belongs to; None outside parent-child mode.
+    # The parent body is derived by joining same-section chunks in order.
+    section_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    section_heading: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
 
 
 class UserSettings(Base):

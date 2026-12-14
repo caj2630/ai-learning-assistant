@@ -10,3 +10,5 @@ limiter = Limiter(key_func=get_remote_address)
 AUTH_LIMIT = settings.rate_limit_auth
 DEFAULT_LIMIT = settings.rate_limit_default
 CHAT_LIMIT = settings.rate_limit_chat
+KB_UPLOAD_LIMIT = settings.rate_limit_kb_upload
+KB_SEARCH_LIMIT = settings.rate_limit_kb_search

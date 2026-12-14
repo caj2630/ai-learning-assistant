@@ -1,6 +1,7 @@
 """AI chat routes: history, send (blocking and streaming), clear."""
 
 import json
+import logging
 from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -15,11 +16,13 @@ from ..limiter import CHAT_LIMIT, limiter
 from ..models import ChatMessage, User
 from ..schemas import ChatMessageOut, ChatReplyOut, ChatSendIn
 from ..services.chat import build_context, fallback_reply
+from ..services.knowledge import build_reference_block, search
 from ..services.llm import LLMClient, LLMError, get_llm_client
 from ..services.stats import local_today
 
 router = APIRouter(tags=["chat"])
 settings = get_settings()
+logger = logging.getLogger("app.chat")
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -61,6 +64,24 @@ def _trim_storage(db: OrmSession, user_id: int) -> None:
     )
 
 
+def _retrieve_references(
+    db: OrmSession, user: User, content: str, use_knowledge: bool
+) -> tuple[str, list[dict]]:
+    """Look up knowledge-base snippets for this message.
+
+    A retrieval failure must never break the reply, so it degrades to "no
+    hits" and is only logged.
+    """
+    if not use_knowledge:
+        return "", []
+    try:
+        hits = search(db, user, content, settings.kb_search_top_k)
+        return build_reference_block(db, hits)
+    except Exception:
+        logger.warning("知识库检索失败，按无命中处理", exc_info=True)
+        return "", []
+
+
 @router.get("/chat/messages", response_model=list[ChatMessageOut])
 def list_messages(
     limit: int = Query(default=100, ge=1, le=200),
@@ -90,18 +111,26 @@ def send_message(
     db.flush()
 
     context = build_context(db, user, local_today(user.timezone))
+    references, citations = _retrieve_references(
+        db, user, payload.content, payload.use_knowledge
+    )
     try:
-        reply = llm.chat(_history_for_model(db, user.id), context)
+        reply = llm.chat(
+            _history_for_model(db, user.id), context, references=references
+        )
         generated_by = "llm"
     except LLMError:
         reply = fallback_reply(context)
         generated_by = "rules"
+        # A rule-based reply never used the snippets, so it cites nothing.
+        citations = []
 
     assistant_message = ChatMessage(
         user_id=user.id,
         role="assistant",
         content=reply,
         generated_by=generated_by,
+        citations=citations,
     )
     db.add(assistant_message)
     db.flush()
@@ -138,18 +167,34 @@ def stream_message(
 
     context = build_context(db, user, local_today(user.timezone))
     history = _history_for_model(db, user.id)
+    references, citations = _retrieve_references(
+        db, user, payload.content, payload.use_knowledge
+    )
     db.commit()
     db.refresh(user_message)
     user_payload = ChatMessageOut.model_validate(user_message).model_dump(mode="json")
 
     return StreamingResponse(
-        _reply_events(user.id, user_payload, history, context, llm),
+        _reply_events(
+            user.id,
+            user_payload,
+            history,
+            context,
+            llm,
+            references=references,
+            citations=citations,
+        ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
 
 
-def _persist_assistant(user_id: int, content: str, generated_by: str) -> dict:
+def _persist_assistant(
+    user_id: int,
+    content: str,
+    generated_by: str,
+    citations: list[dict] | None = None,
+) -> dict:
     """Save the reply on its own session — the request session may be gone."""
     with SessionLocal() as session:
         message = ChatMessage(
@@ -157,6 +202,7 @@ def _persist_assistant(user_id: int, content: str, generated_by: str) -> dict:
             role="assistant",
             content=content,
             generated_by=generated_by,
+            citations=list(citations or []),
         )
         session.add(message)
         session.flush()
@@ -172,6 +218,8 @@ def _reply_events(
     history: list[dict],
     context: dict,
     llm: LLMClient,
+    references: str = "",
+    citations: list[dict] | None = None,
 ) -> Iterator[str]:
     """SSE event stream for one reply.
 
@@ -179,13 +227,14 @@ def _reply_events(
     up — still saves whatever was already produced.
     """
     buffer: list[str] = []
+    used_citations = list(citations or [])
     generated_by = "llm"
     finished = False
     yield _sse("meta", {"user_message": user_payload})
 
     try:
         try:
-            for chunk in llm.chat_stream(history, context):
+            for chunk in llm.chat_stream(history, context, references=references):
                 buffer.append(chunk)
                 yield _sse("delta", {"text": chunk})
         except LLMError as exc:
@@ -195,6 +244,8 @@ def _reply_events(
                 yield _sse("error", {"detail": f"生成中断：{exc}"})
                 return
             generated_by = "rules"
+            # A rule-based reply never used the snippets, so it cites nothing.
+            used_citations = []
             buffer.append(fallback_reply(context))
             yield _sse("delta", {"text": buffer[0]})
 
@@ -202,14 +253,18 @@ def _reply_events(
             yield _sse("error", {"detail": "模型未返回内容"})
             return
 
-        saved = _persist_assistant(user_id, "".join(buffer), generated_by)
+        saved = _persist_assistant(
+            user_id, "".join(buffer), generated_by, used_citations
+        )
         finished = True
         yield _sse("done", {"assistant_message": saved})
     finally:
         # The client went away before ``done``: keep what was generated so far
         # instead of dropping it, and never write an empty assistant message.
         if not finished and buffer:
-            _persist_assistant(user_id, "".join(buffer), generated_by)
+            _persist_assistant(
+                user_id, "".join(buffer), generated_by, used_citations
+            )
 
 
 @router.delete("/chat/messages", status_code=status.HTTP_204_NO_CONTENT)

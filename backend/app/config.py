@@ -46,6 +46,18 @@ class Settings(BaseSettings):
     # Hard cap on stored chat messages per user; oldest are trimmed beyond this.
     chat_message_cap: int = 200
 
+    # Knowledge base: import quotas and retrieval tuning.
+    kb_max_file_bytes: int = 5 * 1024 * 1024
+    kb_max_doc_chars: int = 200_000
+    kb_max_documents_per_user: int = 50
+    kb_max_chunks_per_user: int = 5000
+    kb_search_top_k: int = 5
+    kb_search_top_k_max: int = 20
+    # Total characters of retrieved snippets injected into the chat prompt.
+    kb_context_chars: int = 2000
+    # Per-snippet cap when injecting; keeps one long chunk from crowding out the rest.
+    kb_snippet_chars: int = 400
+
     email_provider: str = "console"  # console | resend | brevo
     resend_api_key: str = ""
     brevo_api_key: str = ""
@@ -54,6 +66,8 @@ class Settings(BaseSettings):
     rate_limit_default: str = "120/minute"
     rate_limit_auth: str = "10/minute"
     rate_limit_chat: str = "20/minute"
+    rate_limit_kb_upload: str = "10/minute"
+    rate_limit_kb_search: str = "60/minute"
 
     enable_scheduler: bool = False
     # Daily time (UTC, "HH:MM") for the nightly recommendation pre-generation job.

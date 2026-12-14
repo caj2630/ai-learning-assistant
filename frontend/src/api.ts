@@ -75,6 +75,24 @@ function errorDetail(data: unknown, status: number): string {
     : `请求失败（${status}）`
 }
 
+/**
+ * POST a `FormData` body. Unlike `api()`, the `Content-Type` header is left to
+ * the browser so the multipart boundary is set correctly.
+ */
+export async function apiUpload<T>(path: string, formData: FormData): Promise<T> {
+  const response = await request(`${API_BASE}${path}`, {
+    method: 'POST',
+    body: formData,
+    credentials: 'include',
+  })
+
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    throw new ApiError(response.status, errorDetail(data, response.status))
+  }
+  return data as T
+}
+
 export interface SseEvent {
   event: string
   data: unknown

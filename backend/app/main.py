@@ -19,8 +19,9 @@ from .db import create_all, engine
 from .jobs.nightly import run_nightly, seconds_until_next_run
 from .jobs.reminders import run_reminders
 from .limiter import limiter
-from .routers import auth, chat, dashboard, exams, logs, recommendations
+from .routers import auth, chat, dashboard, exams, knowledge, logs, recommendations
 from .routers import settings as settings_router
+from .services.knowledge import ensure_schema
 
 settings = get_settings()
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
@@ -59,6 +60,7 @@ async def _reminder_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     create_all()
+    ensure_schema(engine)
     tasks: list[asyncio.Task] = []
     if settings.enable_scheduler:
         tasks.append(asyncio.create_task(_nightly_loop()))
@@ -133,6 +135,7 @@ app.include_router(logs.router, prefix="/api")
 app.include_router(recommendations.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
+app.include_router(knowledge.router, prefix="/api")
 app.include_router(settings_router.router, prefix="/api")
 
 

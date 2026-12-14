@@ -9,6 +9,7 @@ const mobileLinks = [
   { to: '/plan', label: '计划' },
   { to: '/recommendations', label: '推荐' },
   { to: '/chat', label: '对话' },
+  { to: '/knowledge', label: '知识库' },
   { to: '/settings', label: '设置' },
 ]
 

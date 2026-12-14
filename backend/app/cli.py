@@ -1,9 +1,10 @@
-"""Small command-line entrypoints: init-db and nightly."""
+"""Small command-line entrypoints: init-db, nightly and kb-reindex."""
 
 import argparse
 
-from .db import create_all
+from .db import SessionLocal, create_all, engine
 from .jobs.nightly import run_nightly
+from .services.knowledge import ensure_schema, rebuild_index
 
 
 def main() -> None:
@@ -12,14 +13,23 @@ def main() -> None:
     sub.add_parser("init-db", help="Create all database tables")
     nightly = sub.add_parser("nightly", help="Pre-generate daily recommendations")
     nightly.add_argument("--no-llm", action="store_true", help="Use rules only")
+    sub.add_parser("kb-reindex", help="Rebuild the knowledge base search index")
 
     args = parser.parse_args()
     if args.command == "init-db":
         create_all()
+        ensure_schema(engine)
         print("database initialized")
     elif args.command == "nightly":
         count = run_nightly(use_llm=not args.no_llm)
         print(f"processed {count} users")
+    elif args.command == "kb-reindex":
+        if not ensure_schema(engine):
+            print("FTS5 不可用，检索将使用关键词模糊匹配；未重建索引")
+            return
+        with SessionLocal() as db:
+            count = rebuild_index(db)
+        print(f"reindexed {count} chunks")
 
 
 if __name__ == "__main__":  # pragma: no cover
