@@ -1,0 +1,748 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>知识库分段 · 原型</title>
+<style>
+  :root {
+    --page: #faf8f5;
+    --surface: #ffffff;
+    --accent: #f97316;
+    --accent-hover: #ea580c;
+    --accent-soft: #fff4ea;
+    --accent-border: #fed7aa;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e2e8f0;
+    --line-soft: #f1f5f9;
+    --danger: #b91c1c;
+    --danger-soft: #fef2f2;
+    --danger-line: #fecaca;
+    --warn: #b45309;
+    --radius: 16px;
+    --ease: cubic-bezier(0.2, 0, 0, 1);
+    --dur-1: 150ms;
+    --dur-2: 200ms;
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans SC", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink-2);
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 32px 24px 96px; }
+
+  /* ---------- header ---------- */
+  .head { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end; justify-content: space-between; }
+  .title { margin: 0; font-size: 22px; font-weight: 650; letter-spacing: -0.01em; color: var(--ink); }
+  .meta { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 28px; padding: 0 12px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: var(--surface); color: var(--ink-3); font-size: 12px;
+  }
+  .pill b { color: var(--ink); font-weight: 600; }
+  .pill.is-edit { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-hover); }
+
+  /* ---------- buttons ---------- */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    min-height: 44px; padding: 0 20px;
+    border: 1px solid var(--line); border-radius: 10px;
+    background: var(--surface); color: var(--ink-2);
+    font: inherit; font-weight: 600; cursor: pointer;
+    transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  }
+  .btn:hover { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-hover); }
+  .btn:active { transform: scale(0.97); }
+  .btn:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+  .btn[disabled] { background: var(--line-soft); border-color: var(--line); color: var(--ink-4); cursor: not-allowed; transform: none; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+  .btn-primary[disabled] { background: var(--line-soft); border-color: var(--line); color: var(--ink-4); }
+  .btn-sm { min-height: 44px; padding: 0 16px; font-size: 13px; }
+
+  /* ---------- toolbar ---------- */
+  .toolbar {
+    margin-top: 24px; padding: 16px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start;
+  }
+  .field-label { display: block; margin-bottom: 8px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+  .seg { display: inline-flex; padding: 4px; background: var(--line-soft); border-radius: 12px; }
+  .seg label {
+    position: relative; display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px;
+    border-radius: 9px; color: var(--ink-3); font-weight: 600; cursor: pointer;
+    transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+  }
+  .seg label:hover { background: var(--accent-soft); color: var(--accent-hover); }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg input:checked + span { color: #fff; }
+  .seg label:has(input:checked) { background: var(--accent); color: #fff; }
+  .seg label:has(input:focus-visible) { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+
+  .presets { display: flex; flex-wrap: wrap; gap: 12px; }
+  .preset {
+    position: relative; min-width: 148px; padding: 12px 14px;
+    border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+    cursor: pointer; transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+  }
+  .preset:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+  .preset:active { transform: scale(0.98); }
+  .preset input { position: absolute; opacity: 0; pointer-events: none; }
+  .preset:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+  .preset:has(input:focus-visible) { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+  .preset.is-off { opacity: 0.45; cursor: not-allowed; }
+  .preset-name { font-weight: 650; color: var(--ink); }
+  .preset-spec { margin-top: 2px; font-size: 12px; color: var(--ink-3); }
+
+  /* ---------- error bar ---------- */
+  .alert {
+    display: none; margin-top: 16px; padding: 12px 16px;
+    border: 1px solid var(--danger-line); border-radius: 12px;
+    background: var(--danger-soft); color: var(--danger); font-size: 13px;
+  }
+  .alert.is-on { display: block; }
+
+  /* ---------- layout ---------- */
+  .grid { margin-top: 24px; display: grid; gap: 24px; grid-template-columns: 360px minmax(0, 1fr); align-items: start; }
+  @media (max-width: 1023px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 16px 20px; border-bottom: 1px solid var(--line-soft);
+  }
+  .card-title { margin: 0; font-size: 14px; font-weight: 650; color: var(--ink); }
+  .card-note { font-size: 12px; color: var(--ink-4); }
+
+  /* ---------- section tree ---------- */
+  .tree { padding: 8px; max-height: 62vh; overflow-y: auto; }
+  .section { border-radius: 12px; }
+  .section + .section { margin-top: 4px; }
+  .section-head {
+    width: 100%; display: flex; align-items: center; gap: 10px;
+    min-height: 44px; padding: 8px 12px;
+    border: 0; border-radius: 10px; background: transparent;
+    font: inherit; text-align: left; color: var(--ink); cursor: pointer;
+    transition: background var(--dur-1) var(--ease);
+  }
+  .section-head:hover { background: var(--line-soft); }
+  .section-head:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+  .chev { flex: none; width: 16px; color: var(--ink-4); transition: transform var(--dur-2) var(--ease); }
+  .section.is-collapsed .chev { transform: rotate(-90deg); }
+  .section-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .section-count { flex: none; font-size: 12px; color: var(--ink-4); }
+  .section-body { padding: 0 4px 8px 26px; }
+  .section.is-collapsed .section-body { display: none; }
+
+  .chunk {
+    width: 100%; display: flex; gap: 10px; align-items: flex-start;
+    min-height: 44px; padding: 10px 12px; margin-top: 2px;
+    border: 0; border-left: 2px solid transparent; border-radius: 10px;
+    background: transparent; font: inherit; text-align: left; color: var(--ink-2); cursor: pointer;
+    transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease);
+  }
+  .chunk:hover { background: var(--line-soft); }
+  .chunk:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+  .chunk.is-active { background: var(--accent-soft); border-left-color: var(--accent); }
+  .chunk-idx { flex: none; font-size: 12px; color: var(--ink-4); padding-top: 1px; }
+  .chunk-preview { flex: 1; min-width: 0; font-size: 13px; color: var(--ink-3); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .chunk.is-edited .chunk-idx::after { content: " ·已改"; color: var(--accent-hover); }
+
+  /* ---------- editor ---------- */
+  .editor { padding: 20px; }
+  .editor-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; font-size: 12px; color: var(--ink-4); }
+  .editor-meta b { color: var(--ink-2); font-weight: 600; }
+  textarea {
+    width: 100%; min-height: 200px; padding: 14px 16px;
+    border: 1px solid var(--line); border-radius: 12px;
+    background: var(--surface); color: var(--ink); font: inherit; line-height: 1.7; resize: vertical;
+    transition: border-color var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
+  }
+  textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.16); }
+  textarea[disabled] { background: var(--line-soft); color: var(--ink-4); }
+  .editor-foot { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  .counter { font-size: 12px; color: var(--ink-4); }
+  .counter.is-warn { color: var(--warn); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .hint { margin-top: 12px; font-size: 12px; color: var(--ink-4); }
+
+  .empty { padding: 48px 24px; text-align: center; color: var(--ink-4); }
+
+  /* ---------- dialog ---------- */
+  .scrim {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    padding: 24px; background: rgba(15, 23, 42, 0.36);
+  }
+  .scrim.is-on { display: flex; }
+  .dialog {
+    width: min(520px, 100%); padding: 24px;
+    background: var(--surface); border-radius: 20px; box-shadow: 0 24px 64px rgba(15, 23, 42, 0.18);
+  }
+  .dialog h2 { margin: 0 0 8px; font-size: 18px; color: var(--ink); }
+  .dialog p { margin: 0 0 16px; color: var(--ink-3); }
+  .dialog .warn-box {
+    margin-bottom: 16px; padding: 12px 14px;
+    border: 1px solid var(--accent-border); border-radius: 12px;
+    background: var(--accent-soft); color: var(--accent-hover); font-size: 13px;
+  }
+  .dialog-foot { margin-top: 20px; display: flex; justify-content: flex-end; gap: 8px; }
+
+  /* ---------- toast ---------- */
+  .toast {
+    position: fixed; left: 50%; bottom: 32px; transform: translate(-50%, 16px);
+    padding: 12px 20px; border-radius: 999px;
+    background: var(--ink); color: #fff; font-size: 13px;
+    opacity: 0; pointer-events: none;
+    transition: opacity var(--dur-2) var(--ease), transform var(--dur-2) var(--ease);
+  }
+  .toast.is-on { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 1023px) {
+    .wrap { padding: 20px 16px 64px; }
+    textarea { min-height: 160px; }
+    .editor-foot { gap: 8px; }
+    .actions { width: 100%; }
+    .actions .btn { flex: 1 1 auto; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="head">
+    <div>
+      <h1 class="title">Python 二级备考讲义</h1>
+      <div class="meta">
+        <span class="pill">模式 <b id="metaMode">父子分段</b></span>
+        <span class="pill">档位 <b id="metaPreset">标准</b></span>
+        <span class="pill">片段 <b id="metaChunks">0</b></span>
+        <span class="pill">修订号 <b id="metaRev">1</b></span>
+        <span class="pill" id="metaEdit">手动编辑 <b>无</b></span>
+      </div>
+    </div>
+    <button class="btn" id="btnRechunk" type="button">重新分段</button>
+  </header>
+
+  <section class="toolbar" aria-label="分段设置">
+    <div>
+      <span class="field-label" id="modeLabel">分段模式</span>
+      <div class="seg" role="radiogroup" aria-labelledby="modeLabel">
+        <label><input type="radio" name="mode" value="auto"><span>自动</span></label>
+        <label><input type="radio" name="mode" value="parent-child" checked><span>父子分段</span></label>
+        <label><input type="radio" name="mode" value="custom"><span>自定义档位</span></label>
+      </div>
+    </div>
+    <div>
+      <span class="field-label" id="presetLabel">分块档位</span>
+      <div class="presets" role="radiogroup" aria-labelledby="presetLabel">
+        <label class="preset" data-preset="fine">
+          <input type="radio" name="preset" value="fine">
+          <div class="preset-name">精细</div>
+          <div class="preset-spec">上限 400 · 重叠 60</div>
+        </label>
+        <label class="preset" data-preset="standard">
+          <input type="radio" name="preset" value="standard" checked>
+          <div class="preset-name">标准</div>
+          <div class="preset-spec">上限 600 · 重叠 80</div>
+        </label>
+        <label class="preset" data-preset="coarse">
+          <input type="radio" name="preset" value="coarse">
+          <div class="preset-name">粗</div>
+          <div class="preset-spec">上限 1200 · 重叠 120</div>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <div class="alert" id="alert" role="alert"></div>
+
+  <main class="grid">
+    <section class="card" aria-label="父段与片段">
+      <div class="card-head">
+        <h2 class="card-title">父段结构</h2>
+        <span class="card-note" id="treeNote">按章节标题划分</span>
+      </div>
+      <div class="tree" id="tree"></div>
+    </section>
+
+    <section class="card" aria-label="片段编辑">
+      <div class="card-head">
+        <h2 class="card-title">片段编辑</h2>
+        <span class="card-note" id="editorNote">选中左侧片段</span>
+      </div>
+      <div class="editor" id="editor">
+        <div class="editor-meta" id="editorMeta"></div>
+        <label class="field-label" for="body">片段正文（不含标题前缀）</label>
+        <textarea id="body" spellcheck="false" placeholder="在左侧选择一个片段开始编辑"></textarea>
+        <div class="editor-foot">
+          <span class="counter" id="counter">0 / 1200</span>
+          <div class="actions">
+            <button class="btn btn-sm" id="btnSplit" type="button">在光标处拆分</button>
+            <button class="btn btn-sm" id="btnMerge" type="button">与下一片段合并</button>
+            <button class="btn btn-sm" id="btnCancel" type="button">取消</button>
+            <button class="btn btn-sm btn-primary" id="btnSave" type="button">保存</button>
+          </div>
+        </div>
+        <p class="hint">拆分位置相对正文计算；合并仅限同一父段内的相邻片段，跨父段合并会被拒绝（409）。</p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="scrim" id="scrim" role="dialog" aria-modal="true" aria-labelledby="dlgTitle">
+  <div class="dialog">
+    <h2 id="dlgTitle">重新分段</h2>
+    <p id="dlgText">将按当前选择的模式与档位重新切分全文，并重建检索索引。</p>
+    <div class="warn-box" id="dlgWarn" hidden></div>
+    <div class="dialog-foot">
+      <button class="btn btn-sm" id="dlgCancel" type="button">取消</button>
+      <button class="btn btn-sm btn-primary" id="dlgOk" type="button">重新分段</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const SOURCE = `# Python 二级备考讲义
+
+## 一、考试结构
+
+全国计算机等级考试二级 Python 语言程序设计科目，上机考试，时长 120 分钟，满分 100 分。
+
+题型分两类：选择题 40 题，每题 1 分，其中包含 10 分的公共基础知识；操作题 3 题，共 60 分。
+
+操作题在指定目录下完成，结果要按题目要求保存到指定文件，通常是 out.txt 或 data.csv。改错题常见形式是给出带错误的源文件，要求修改后按原文件名保存。
+
+### 1.1 公共基础知识
+
+公共基础知识占 10 分，考点固定，性价比高。
+
+- 栈：后进先出，只能在一端操作。
+- 队列：先进先出，一端入队、另一端出队。
+- 二分查找要求有序表，时间复杂度为 O(log n)。
+- 完全二叉树：除最后一层外每层都满，且最后一层结点从左向右连续。
+
+常见时间复杂度从小到大排列：O(1)、O(log n)、O(n)、O(n log n)、O(n²)、O(2ⁿ)。
+
+## 二、字符串操作
+
+字符串是不可变类型，用单引号、双引号或三引号表示。
+
+s.upper() 把字符串转成大写，s.lower() 转成小写，s.strip() 去掉两端空白。
+
+s.split(", ") 按分隔符切成列表，s.replace("o", "0") 返回替换后的新串，原串不变。
+
+s.find("World") 返回首次出现的位置，找不到返回 -1；s.count("l") 统计子串出现次数；",".join(["a", "b"]) 把列表拼成字符串。
+
+### 2.1 切片规则
+
+字符串切片规则为 s[i:j:k]：从 i 到 j（不含 j），步长 k；i、j 为空表示首尾，k 为负表示逆序。
+
+s[::-1] 可以反转字符串，len(s) 返回字符数。
+
+切片越界不会报错，只会截断到有效范围；用负数下标可以从末尾倒数，s[-1] 是最后一个字符。
+
+## 三、文件操作
+
+打开模式包括 r 只读、w 写入并清空、a 追加、x 独占创建，b 表示二进制模式，+ 表示读写模式。
+
+推荐使用 with 语句，文件会在代码块结束时自动关闭。
+
+逐行统计非空行数时，可以直接遍历文件对象，line.strip() 为空表示空行。
+
+写 CSV 文件时要加 newline="" 参数，否则在 Windows 下会出现空行；读取时用 csv.reader 逐行迭代。
+
+## 四、易错点清单
+
+中文标点混入代码会导致 SyntaxError。缩进不一致同样会报错：Python 用缩进表示代码块，Tab 与空格混用会出问题。
+
+用 == 比较字符串时容易忽略大小写差异，应先统一调用 lower()。range(1, 5) 只到 4，不含 5。
+
+列表的 sort() 返回 None，不要写成 nums = nums.sort()。字符串不可变，s.replace() 返回新串，原串不变。
+
+字典的键必须是不可变类型，不能用列表作键。文件写入后未关闭会导致内容未落盘，用 with 语句避免。
+
+浮点数比较不要用 ==，改用 abs(a - b) < 1e-9。input() 返回字符串，参与计算前要先 int() 转换。
+
+### 4.1 调试习惯
+
+遇到异常先读错误信息的最后一行，它通常直接给出异常类型与出错的行号。
+
+把可疑代码拆成小段逐行验证，比一次改多处更快定位问题。写完循环后先用小规模数据跑一遍，确认边界值（空列表、单元素、最后一个元素）都被覆盖。
+
+## 五、复习节奏
+
+第一周：数据类型、运算符、字符串与列表操作，配合上机练习。
+
+第二周：控制结构、函数、异常处理与文件操作。
+
+第三周：公共基础知识背诵，配合选择题专项训练。
+
+第四周：整套模拟题限时训练，重点练习操作题的文件输出格式。`;
+
+const PRESETS = {
+  fine: { label: '精细', target: 250, max: 400, overlap: 60 },
+  standard: { label: '标准', target: 400, max: 600, overlap: 80 },
+  coarse: { label: '粗', target: 800, max: 1200, overlap: 120 },
+};
+const SECTION_WINDOW = 1200;
+const BODY_MAX = 1200;
+
+const state = {
+  mode: 'parent-child',
+  preset: 'standard',
+  sections: [],
+  activeChunk: -1,
+  revision: 1,
+  edited: new Set(),
+  dirty: false,
+};
+
+/* ---------- 切分规则（与 design.md 决策 1、4 一致） ---------- */
+function parseSections(text) {
+  const lines = text.split('\n');
+  const sections = [];
+  let current = null;
+  for (const line of lines) {
+    const m = /^(#{1,3})\s+(.*)$/.exec(line);
+    if (m) {
+      current = { heading: m[2].trim().slice(0, 60), body: [] };
+      sections.push(current);
+      continue;
+    }
+    if (!current) {
+      if (!line.trim()) continue;
+      current = { heading: '', body: [line] };
+      sections.push(current);
+      continue;
+    }
+    current.body.push(line);
+  }
+  const withBody = sections
+    .map((s) => ({ heading: s.heading, text: s.body.join('\n').trim() }))
+    .filter((s) => s.text);
+  if (withBody.length) return withBody;
+
+  const body = text.trim();
+  const fallback = [];
+  for (let i = 0; i < body.length; i += SECTION_WINDOW) {
+    fallback.push({ heading: '', text: body.slice(i, i + SECTION_WINDOW) });
+  }
+  return fallback;
+}
+
+function chunkBody(text, preset) {
+  const paragraphs = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const pieces = [];
+  for (const p of paragraphs) {
+    if (p.length <= preset.max) { pieces.push(p); continue; }
+    let start = 0;
+    while (start < p.length) {
+      pieces.push(p.slice(start, start + preset.max));
+      if (start + preset.max >= p.length) break;
+      start += preset.max - preset.overlap;
+    }
+  }
+  const chunks = [];
+  let buffer = [];
+  let buffered = 0;
+  const flush = () => {
+    if (!buffer.length) return;
+    const body = buffer.join('\n\n');
+    chunks.push(body);
+    const tail = body.slice(-preset.overlap).replace(/^\s+/, '');
+    buffer = tail ? [tail] : [];
+    buffered = tail.length;
+  };
+  for (const piece of pieces) {
+    const addition = piece.length + (buffer.length ? 2 : 0);
+    if (buffer.length && buffered + addition > preset.max) {
+      flush();
+    }
+    buffer.push(piece);
+    buffered += piece.length + (buffer.length > 1 ? 2 : 0);
+    if (buffered >= preset.target) flush();
+  }
+  flush();
+  return chunks;
+}
+
+function rebuild() {
+  const preset = PRESETS[state.preset];
+  if (state.mode === 'parent-child') {
+    state.sections = parseSections(SOURCE).map((s, i) => ({
+      index: i,
+      heading: s.heading,
+      chunks: chunkBody(s.text, preset),
+    }));
+  } else {
+    const chunks = chunkBody(SOURCE.trim(), preset);
+    state.sections = [{ index: 0, heading: '', chunks }];
+  }
+  state.activeChunk = -1;
+  state.dirty = false;
+}
+
+/* ---------- 渲染 ---------- */
+const $ = (id) => document.getElementById(id);
+const flatChunks = () => state.sections.flatMap((s) => s.chunks.map((body, i) => ({ section: s.index, pos: i, body })));
+
+function renderMeta() {
+  const modeLabel = { auto: '自动', 'parent-child': '父子分段', custom: '自定义档位' }[state.mode];
+  $('metaMode').textContent = modeLabel;
+  $('metaPreset').textContent = state.mode === 'auto' ? '标准（固定）' : PRESETS[state.preset].label;
+  $('metaChunks').textContent = String(flatChunks().length);
+  $('metaRev').textContent = String(state.revision);
+  const editPill = $('metaEdit');
+  editPill.innerHTML = '手动编辑 <b>' + (state.edited.size ? '有 ' + state.edited.size + ' 处' : '无') + '</b>';
+  editPill.classList.toggle('is-edit', state.edited.size > 0);
+  $('treeNote').textContent = state.mode === 'parent-child' ? '按章节标题划分' : '无父段，片段平铺';
+  document.querySelectorAll('.preset').forEach((el) => {
+    el.classList.toggle('is-off', state.mode === 'auto');
+    el.querySelector('input').disabled = state.mode === 'auto';
+  });
+}
+
+function renderTree() {
+  const tree = $('tree');
+  tree.innerHTML = '';
+  const all = flatChunks();
+  if (!all.length) {
+    tree.innerHTML = '<div class="empty">这篇文档没有可展示的片段</div>';
+    return;
+  }
+  state.sections.forEach((section) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'section';
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'section-head';
+    head.setAttribute('aria-expanded', 'true');
+    const name = section.heading || (state.mode === 'parent-child' ? '（无标题父段）' : '全文');
+    const chars = section.chunks.reduce((n, c) => n + c.length, 0);
+    head.innerHTML = '<span class="chev">▾</span><span class="section-name"></span><span class="section-count"></span>';
+    head.querySelector('.section-name').textContent = name;
+    head.querySelector('.section-count').textContent = section.chunks.length + ' 片段 · ' + chars + ' 字';
+    head.addEventListener('click', () => {
+      const collapsed = wrap.classList.toggle('is-collapsed');
+      head.setAttribute('aria-expanded', String(!collapsed));
+    });
+    wrap.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'section-body';
+    section.chunks.forEach((chunk, pos) => {
+      const globalIndex = all.findIndex((c) => c.section === section.index && c.pos === pos);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chunk' + (globalIndex === state.activeChunk ? ' is-active' : '') + (state.edited.has(globalIndex) ? ' is-edited' : '');
+      btn.innerHTML = '<span class="chunk-idx"></span><span class="chunk-preview"></span>';
+      btn.querySelector('.chunk-idx').textContent = '#' + globalIndex;
+      btn.querySelector('.chunk-preview').textContent = chunk.slice(0, 80);
+      btn.addEventListener('click', () => selectChunk(globalIndex));
+      body.appendChild(btn);
+    });
+    wrap.appendChild(body);
+    tree.appendChild(wrap);
+  });
+}
+
+function renderEditor() {
+  const all = flatChunks();
+  const meta = $('editorMeta');
+  const textarea = $('body');
+  if (state.activeChunk < 0 || !all[state.activeChunk]) {
+    meta.innerHTML = '';
+    textarea.value = '';
+    textarea.disabled = true;
+    $('editorNote').textContent = '选中左侧片段';
+    ['btnSplit', 'btnMerge', 'btnSave', 'btnCancel'].forEach((id) => ($(id).disabled = true));
+    updateCounter();
+    return;
+  }
+  const item = all[state.activeChunk];
+  const section = state.sections.find((s) => s.index === item.section);
+  meta.innerHTML = '<span>片段 <b>#' + state.activeChunk + '</b></span><span>父段 <b>' +
+    (section.heading || '（无标题）') + '</b></span><span>字数 <b>' + item.body.length + '</b></span>';
+  textarea.disabled = false;
+  textarea.value = item.body;
+  $('editorNote').textContent = state.dirty ? '有未保存的修改' : '已保存';
+  $('btnSave').disabled = !state.dirty;
+  $('btnCancel').disabled = !state.dirty;
+  $('btnSplit').disabled = false;
+  $('btnMerge').disabled = state.activeChunk >= all.length - 1;
+  updateCounter();
+}
+
+function updateCounter() {
+  const len = $('body').value.length;
+  const counter = $('counter');
+  counter.textContent = len + ' / ' + BODY_MAX;
+  counter.classList.toggle('is-warn', len > BODY_MAX);
+  if (len > BODY_MAX || len === 0) $('btnSave').disabled = true;
+}
+
+function render() {
+  renderMeta();
+  renderTree();
+  renderEditor();
+}
+
+/* ---------- 行为 ---------- */
+function showAlert(message) {
+  const el = $('alert');
+  if (!message) { el.classList.remove('is-on'); el.textContent = ''; return; }
+  el.textContent = message;
+  el.classList.add('is-on');
+}
+
+function toast(message) {
+  const el = $('toast');
+  el.textContent = message;
+  el.classList.add('is-on');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove('is-on'), 2000);
+}
+
+function selectChunk(index) {
+  state.activeChunk = index;
+  state.dirty = false;
+  showAlert('');
+  render();
+}
+
+function commitEdit(mutator, message) {
+  mutator();
+  state.revision += 1;
+  state.dirty = false;
+  showAlert('');
+  render();
+  toast(message);
+}
+
+$('body').addEventListener('input', () => {
+  state.dirty = true;
+  $('editorNote').textContent = '有未保存的修改';
+  $('btnSave').disabled = false;
+  $('btnCancel').disabled = false;
+  updateCounter();
+});
+
+$('btnSave').addEventListener('click', () => {
+  const all = flatChunks();
+  const item = all[state.activeChunk];
+  const value = $('body').value.trim();
+  if (!value) { showAlert('片段正文不能为空（422）'); return; }
+  if (value.length > BODY_MAX) { showAlert('片段正文超过 1200 字符上限（422）'); return; }
+  commitEdit(() => {
+    state.sections.find((s) => s.index === item.section).chunks[item.pos] = value;
+    state.edited.add(state.activeChunk);
+  }, '已保存，索引已重建');
+});
+
+$('btnCancel').addEventListener('click', () => {
+  state.dirty = false;
+  showAlert('');
+  renderEditor();
+});
+
+$('btnSplit').addEventListener('click', () => {
+  const all = flatChunks();
+  const item = all[state.activeChunk];
+  const pos = $('body').selectionStart;
+  if (pos <= 0 || pos >= item.body.length) { showAlert('请先把光标放在正文中间位置（422）'); return; }
+  commitEdit(() => {
+    const section = state.sections.find((s) => s.index === item.section);
+    const head = item.body.slice(0, pos).trim();
+    const tail = item.body.slice(pos).trim();
+    section.chunks.splice(item.pos, 1, head, tail);
+    state.edited.add(state.activeChunk);
+    state.edited.add(state.activeChunk + 1);
+  }, '已拆分为两个片段');
+});
+
+$('btnMerge').addEventListener('click', () => {
+  const all = flatChunks();
+  const item = all[state.activeChunk];
+  const next = all[state.activeChunk + 1];
+  if (!next) return;
+  if (next.section !== item.section) {
+    showAlert('跨父段的片段不能合并（409）：请选择同一父段内的相邻片段');
+    return;
+  }
+  const merged = item.body + '\n\n' + next.body;
+  if (merged.length > BODY_MAX) { showAlert('合并后正文超过 1200 字符上限（422）'); return; }
+  commitEdit(() => {
+    const section = state.sections.find((s) => s.index === item.section);
+    section.chunks.splice(item.pos, 2, merged);
+    state.edited.add(state.activeChunk);
+  }, '已合并为一个片段');
+});
+
+document.querySelectorAll('input[name="mode"]').forEach((input) => {
+  input.addEventListener('change', () => {
+    state.mode = input.value;
+    if (state.mode === 'auto') state.preset = 'standard';
+    rebuild();
+    render();
+  });
+});
+
+document.querySelectorAll('input[name="preset"]').forEach((input) => {
+  input.addEventListener('change', () => {
+    state.preset = input.value;
+    rebuild();
+    render();
+  });
+});
+
+/* ---------- 重新分段 ---------- */
+const scrim = $('scrim');
+function openDialog() {
+  const modeLabel = { auto: '自动', 'parent-child': '父子分段', custom: '自定义档位' }[state.mode];
+  $('dlgText').textContent = '将按「' + modeLabel + ' · ' + PRESETS[state.preset].label + '」重新切分全文，并重建检索索引。';
+  const warn = $('dlgWarn');
+  if (state.edited.size) {
+    warn.hidden = false;
+    warn.textContent = '这篇文档有 ' + state.edited.size + ' 处手动编辑，重新分段会全部丢弃。';
+  } else {
+    warn.hidden = true;
+  }
+  scrim.classList.add('is-on');
+  $('dlgOk').focus();
+}
+function closeDialog() {
+  scrim.classList.remove('is-on');
+  $('btnRechunk').focus();
+}
+$('btnRechunk').addEventListener('click', openDialog);
+$('dlgCancel').addEventListener('click', closeDialog);
+scrim.addEventListener('click', (event) => { if (event.target === scrim) closeDialog(); });
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && scrim.classList.contains('is-on')) closeDialog(); });
+$('dlgOk').addEventListener('click', () => {
+  rebuild();
+  state.edited.clear();
+  state.revision += 1;
+  closeDialog();
+  showAlert('');
+  render();
+  toast('已重新分段');
+});
+
+rebuild();
+render();
+</script>
+</body>
+</html>
