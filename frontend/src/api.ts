@@ -12,13 +12,45 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The request never produced a response: the backend is down, the host is
+ * unreachable, or the browser blocked it before any headers came back.
+ *
+ * Browsers report all of these as a bare `TypeError: Failed to fetch`, and a
+ * cross-origin failure surfaces as a CORS error even when the real cause is a
+ * refused connection. This class replaces that with something a user can act on.
+ */
+export class NetworkError extends Error {
+  constructor(
+    message = '无法连接服务器，请确认后端已启动（默认 http://localhost:8000）',
+  ) {
+    super(message)
+    this.name = 'NetworkError'
+  }
+}
+
+/**
+ * `fetch` that turns transport failures into `NetworkError`.
+ *
+ * Aborts are rethrown untouched: callers rely on `signal.aborted` to tell a
+ * deliberate cancel apart from a genuine connection failure.
+ */
+async function request(url: string, options: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, options)
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    throw new NetworkError()
+  }
+}
+
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
+  const response = await request(`${API_BASE}${path}`, {
     ...options,
     headers,
     credentials: 'include',
@@ -78,6 +110,10 @@ export function parseSseBuffer(buffer: string): {
 /**
  * POST to an SSE endpoint and invoke `onEvent` for every server-sent event.
  * Non-2xx responses raise `ApiError` before any event is delivered.
+ *
+ * A connection that drops *mid-stream* also raises `NetworkError` — the reader
+ * rejects rather than returning `done`, and a truncated answer is not a
+ * successful answer.
  */
 export async function streamSse(
   path: string,
@@ -89,7 +125,7 @@ export async function streamSse(
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
+  const response = await request(`${API_BASE}${path}`, {
     ...options,
     headers,
     credentials: 'include',
@@ -110,7 +146,14 @@ export async function streamSse(
 
   try {
     for (;;) {
-      const { done, value } = await reader.read()
+      let done: boolean
+      let value: Uint8Array | undefined
+      try {
+        ;({ done, value } = await reader.read())
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err
+        throw new NetworkError('连接中断，回复可能不完整')
+      }
       if (done) break
       buffer += decoder.decode(value, { stream: true })
       const parsed = parseSseBuffer(buffer)

@@ -57,9 +57,19 @@ export function Field({ label, children }: { label: string; children: ReactNode 
   )
 }
 
+/**
+ * Render an error as a user-facing line.
+ *
+ * Only errors we raised on purpose carry a message meant for users. A raw
+ * `TypeError` from a failed `fetch` says `Failed to fetch`, which tells the
+ * reader nothing, so anything unrecognised falls back to a generic line.
+ */
 export function ErrorText({ error }: { error: unknown }) {
   if (!error) return null
-  const message = error instanceof Error ? error.message : '出错了'
+  const known =
+    error instanceof Error &&
+    (error.name === 'ApiError' || error.name === 'NetworkError')
+  const message = known ? error.message : '出错了，请稍后重试'
   return <p className="text-sm text-red-600">{message}</p>
 }
 
