@@ -88,6 +88,10 @@ app.add_middleware(
 # Added after CORS so it sits inside the security-header wrapper (403 responses
 # still get the headers) but before the router. Only unsafe methods are checked,
 # so CORS preflight (OPTIONS) passes through untouched.
+#
+# Note: a blocked origin deliberately gets no `Access-Control-Allow-Origin`, so
+# the browser reports a CORS failure rather than the 403 detail. That is correct
+# — it must not be able to read a response from an origin we do not trust.
 app.add_middleware(OriginCheckMiddleware)
 
 
