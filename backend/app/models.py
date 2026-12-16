@@ -214,13 +214,43 @@ class DailyPractice(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
-class ChatMessage(Base):
-    __tablename__ = "chat_messages"
-    __table_args__ = (Index("ix_chat_messages_user_id_id", "user_id", "id"),)
+# Title a conversation carries until its first user message arrives.
+CONVERSATION_TITLE_DEFAULT = "新对话"
+# Longest title generated from that first message.
+CONVERSATION_TITLE_MAX = 30
+
+
+class ChatConversation(Base):
+    __tablename__ = "chat_conversations"
+    __table_args__ = (
+        Index("ix_chat_conversations_user_id_updated_at", "user_id", "updated_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(
+        String(60), default=CONVERSATION_TITLE_DEFAULT
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Last time a message was written; the conversation list sorts on this.
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        Index("ix_chat_messages_user_id_id", "user_id", "id"),
+        Index("ix_chat_messages_conversation_id_id", "conversation_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("chat_conversations.id", ondelete="CASCADE"), index=True
     )
     # "user" | "assistant"
     role: Mapped[str] = mapped_column(String(20))

@@ -141,6 +141,14 @@ export interface Citation {
   section_heading: string | null
 }
 
+export interface ChatConversation {
+  id: number
+  title: string
+  message_count: number
+  created_at: string
+  updated_at: string
+}
+
 export interface ChatMessage {
   id: number
   role: 'user' | 'assistant'

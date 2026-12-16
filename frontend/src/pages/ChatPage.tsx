@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, streamSse, ApiError } from '../api'
-import type { ChatMessage, ChatReply } from '../types'
+import type { ChatConversation, ChatMessage, ChatReply } from '../types'
 import { Button, Card, ErrorText, Loading } from '../components/ui'
 import { CitationList } from '../components/CitationList'
 
@@ -51,6 +51,7 @@ function MessageBubble({
 }
 
 interface Pending {
+  conversationId: number
   user: ChatMessage
   assistant: ChatMessage
 }
@@ -66,14 +67,54 @@ export function ChatPage() {
   const autoSent = useRef(false)
   const abortRef = useRef<AbortController | null>(null)
 
-  const messagesQuery = useQuery({
-    queryKey: ['chat', 'messages'],
-    queryFn: () => api<ChatMessage[]>('/api/chat/messages'),
+  const conversationsQuery = useQuery({
+    queryKey: ['chat', 'conversations'],
+    queryFn: () => api<ChatConversation[]>('/api/chat/conversations'),
   })
+  // Memoised so the selection effect below does not re-run on every render.
+  const conversations = useMemo(
+    () => conversationsQuery.data ?? [],
+    [conversationsQuery.data],
+  )
 
-  const clearMutation = useMutation({
-    mutationFn: () => api('/api/chat/messages', { method: 'DELETE' }),
-    onSuccess: () => queryClient.setQueryData(['chat', 'messages'], []),
+  const rawId = Number(searchParams.get('c'))
+  const currentId = Number.isInteger(rawId) && rawId > 0 ? rawId : null
+  const currentConversation =
+    conversations.find((item) => item.id === currentId) ?? null
+
+  const selectConversation = useCallback(
+    (id: number | null, replace = true) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (id === null) next.delete('c')
+          else next.set('c', String(id))
+          return next
+        },
+        { replace },
+      )
+    },
+    [setSearchParams],
+  )
+
+  // Keep the URL pointing at a conversation that exists: on first load, and
+  // after the selected one was deleted or turned out not to be ours.
+  useEffect(() => {
+    if (!conversationsQuery.isSuccess) return
+    if (conversations.length === 0) {
+      if (currentId !== null) selectConversation(null)
+      return
+    }
+    if (currentId === null || !conversations.some((item) => item.id === currentId)) {
+      selectConversation(conversations[0].id)
+    }
+  }, [conversationsQuery.isSuccess, conversations, currentId, selectConversation])
+
+  const messagesQuery = useQuery({
+    queryKey: ['chat', 'messages', currentId],
+    queryFn: () =>
+      api<ChatMessage[]>(`/api/chat/messages?conversation_id=${currentId}`),
+    enabled: currentId !== null,
   })
 
   const messages = messagesQuery.data ?? []
@@ -81,6 +122,34 @@ export function ChatPage() {
   // Mirrors `pending.user` so event handlers can read it without going through
   // a state updater (updaters must stay pure — StrictMode calls them twice).
   const pendingUserRef = useRef<ChatMessage | null>(null)
+
+  const createMutation = useMutation({
+    mutationFn: () =>
+      api<ChatConversation>('/api/chat/conversations', { method: 'POST' }),
+    onSuccess: (created) => {
+      queryClient.setQueryData<ChatConversation[]>(
+        ['chat', 'conversations'],
+        (old) => [created, ...(old ?? []).filter((item) => item.id !== created.id)],
+      )
+      selectConversation(created.id)
+    },
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) =>
+      api(`/api/chat/conversations/${id}`, { method: 'DELETE' }),
+    onSuccess: (_result, id) => {
+      queryClient.setQueryData<ChatConversation[]>(['chat', 'conversations'], (old) =>
+        (old ?? []).filter((item) => item.id !== id),
+      )
+      queryClient.removeQueries({ queryKey: ['chat', 'messages', id] })
+      if (currentId === id) {
+        const remaining =
+          queryClient.getQueryData<ChatConversation[]>(['chat', 'conversations']) ?? []
+        selectConversation(remaining[0]?.id ?? null)
+      }
+    },
+  })
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'end' })
@@ -90,12 +159,11 @@ export function ChatPage() {
   useEffect(() => () => abortRef.current?.abort(), [])
 
   const commit = useCallback(
-    (user: ChatMessage, assistant: ChatMessage) => {
-      queryClient.setQueryData<ChatMessage[]>(['chat', 'messages'], (old) => [
-        ...(old ?? []),
-        user,
-        assistant,
-      ])
+    (conversationId: number, user: ChatMessage, assistant: ChatMessage) => {
+      queryClient.setQueryData<ChatMessage[]>(
+        ['chat', 'messages', conversationId],
+        (old) => [...(old ?? []), user, assistant],
+      )
     },
     [queryClient],
   )
@@ -107,6 +175,18 @@ export function ChatPage() {
 
       setDraft('')
       setError(null)
+
+      let conversationId = currentId
+      if (conversationId === null) {
+        try {
+          const created = await createMutation.mutateAsync()
+          conversationId = created.id
+        } catch (err) {
+          setError(err)
+          return
+        }
+      }
+
       const controller = new AbortController()
       abortRef.current = controller
 
@@ -121,6 +201,7 @@ export function ChatPage() {
       }
       pendingUserRef.current = optimisticUser
       setPending({
+        conversationId,
         user: optimisticUser,
         assistant: {
           id: -2,
@@ -132,15 +213,17 @@ export function ChatPage() {
         },
       })
 
+      const body = JSON.stringify({
+        content: text,
+        conversation_id: conversationId,
+        use_knowledge: useKnowledge,
+      })
+
       try {
         let sawDone = false
         await streamSse(
           '/api/chat/messages/stream',
-          {
-            method: 'POST',
-            body: JSON.stringify({ content: text, use_knowledge: useKnowledge }),
-            signal: controller.signal,
-          },
+          { method: 'POST', body, signal: controller.signal },
           ({ event, data }) => {
             if (event === 'meta') {
               const saved = (data as { user_message: ChatMessage }).user_message
@@ -163,7 +246,7 @@ export function ChatPage() {
               const saved = (data as { assistant_message: ChatMessage })
                 .assistant_message
               sawDone = true
-              commit(pendingUserRef.current ?? optimisticUser, saved)
+              commit(conversationId, pendingUserRef.current ?? optimisticUser, saved)
               setPending(null)
             } else if (event === 'error') {
               setError(new Error((data as { detail: string }).detail))
@@ -172,11 +255,15 @@ export function ChatPage() {
         )
         if (!sawDone) {
           // Cut short: re-read the server's version of the truth.
-          await queryClient.invalidateQueries({ queryKey: ['chat', 'messages'] })
+          await queryClient.invalidateQueries({
+            queryKey: ['chat', 'messages', conversationId],
+          })
         }
       } catch (err) {
         if (controller.signal.aborted) {
-          await queryClient.invalidateQueries({ queryKey: ['chat', 'messages'] })
+          await queryClient.invalidateQueries({
+            queryKey: ['chat', 'messages', conversationId],
+          })
         } else if (
           err instanceof ApiError &&
           (err.status === 404 || err.status === 405)
@@ -184,9 +271,9 @@ export function ChatPage() {
           // Backend without the streaming route — fall back to the blocking one.
           const reply = await api<ChatReply>('/api/chat/messages', {
             method: 'POST',
-            body: JSON.stringify({ content: text, use_knowledge: useKnowledge }),
+            body,
           })
-          commit(reply.user_message, reply.assistant_message)
+          commit(conversationId, reply.user_message, reply.assistant_message)
         } else {
           setError(err)
         }
@@ -194,134 +281,205 @@ export function ChatPage() {
         abortRef.current = null
         pendingUserRef.current = null
         setPending(null)
+        // Title and ordering change once the first message lands.
+        void queryClient.invalidateQueries({ queryKey: ['chat', 'conversations'] })
       }
     },
-    [commit, queryClient, useKnowledge],
+    [commit, createMutation, currentId, queryClient, useKnowledge],
   )
 
   function stop() {
     abortRef.current?.abort()
   }
 
+  function handleDelete(conversation: ChatConversation) {
+    const confirmed = window.confirm(
+      `删除会话「${conversation.title}」及其全部消息？`,
+    )
+    if (!confirmed) return
+    deleteMutation.mutate(conversation.id)
+  }
+
   // 从看板的快捷提问跳进来时，带着 ?q= 直接发一次。
   useEffect(() => {
     const question = searchParams.get('q')
-    if (!question || autoSent.current || messagesQuery.isLoading || isBusy) return
+    if (!question || autoSent.current || conversationsQuery.isLoading || isBusy) return
     autoSent.current = true
     setSearchParams({}, { replace: true })
     void send(question)
-  }, [searchParams, messagesQuery.isLoading, isBusy, setSearchParams, send])
+  }, [searchParams, conversationsQuery.isLoading, isBusy, setSearchParams, send])
+
+  // A stream started in another conversation must not leak into this one.
+  const pendingHere =
+    pending && pending.conversationId === currentId ? pending : null
+  const showEmptyState =
+    currentId === null ||
+    (!messagesQuery.isLoading && messages.length === 0 && !pendingHere)
 
   return (
-    <div className="mx-auto flex h-[calc(100vh-6rem)] max-w-3xl flex-col gap-3">
-      <div className="flex items-center justify-between">
+    <div className="mx-auto flex h-[calc(100vh-6rem)] max-w-5xl gap-3">
+      <Card className="flex w-60 shrink-0 flex-col p-3">
+        <Button
+          onClick={() => createMutation.mutate()}
+          disabled={createMutation.isPending || isBusy}
+        >
+          新建对话
+        </Button>
+
+        <div className="mt-3 min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
+          {conversationsQuery.isLoading && <Loading />}
+
+          {!conversationsQuery.isLoading && conversations.length === 0 && (
+            <p className="px-2 py-4 text-xs text-slate-400">还没有会话</p>
+          )}
+
+          {conversations.map((conversation) => {
+            const active = conversation.id === currentId
+            return (
+              <div
+                key={conversation.id}
+                className={`flex items-center gap-1 rounded-xl px-2 py-2 transition ${
+                  active ? 'bg-accent-soft' : 'hover:bg-slate-100'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => selectConversation(conversation.id, false)}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <span
+                    className={`block truncate text-sm ${
+                      active ? 'font-medium text-accent' : 'text-slate-700'
+                    }`}
+                    title={conversation.title}
+                  >
+                    {conversation.title}
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    {conversation.message_count} 条消息
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`删除会话 ${conversation.title}`}
+                  onClick={() => handleDelete(conversation)}
+                  disabled={deleteMutation.isPending}
+                  className="shrink-0 rounded-lg px-1.5 py-1 text-xs text-slate-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                >
+                  ✕
+                </button>
+              </div>
+            )
+          })}
+        </div>
+
+        <ErrorText error={conversationsQuery.error} />
+        <ErrorText error={createMutation.error} />
+        <ErrorText error={deleteMutation.error} />
+      </Card>
+
+      <div className="flex min-w-0 flex-1 flex-col gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">AI 对话</h1>
+          <h1 className="truncate text-xl font-semibold text-slate-900">
+            {currentConversation?.title ?? 'AI 对话'}
+          </h1>
           <p className="text-xs text-slate-500">
             助手会参考你的考试、计划和打卡数据来回答。
           </p>
         </div>
-        <Button
-          variant="ghost"
-          disabled={messages.length === 0 || clearMutation.isPending || isBusy}
-          onClick={() => clearMutation.mutate()}
-        >
-          清空对话
-        </Button>
-      </div>
 
-      <Card className="flex min-h-0 flex-1 flex-col p-4">
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-          {messagesQuery.isLoading && <Loading />}
+        <Card className="flex min-h-0 flex-1 flex-col p-4">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+            {currentId !== null && messagesQuery.isLoading && <Loading />}
 
-          {!messagesQuery.isLoading && messages.length === 0 && !pending && (
-            <div className="space-y-3 py-6 text-center">
-              <p className="text-sm text-slate-500">问点什么吧，比如：</p>
-              <div className="flex flex-wrap justify-center gap-2">
-                {QUICK_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => void send(prompt)}
-                    className="rounded-full border border-slate-200 px-3 py-1.5 text-xs text-slate-600 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {messages.map((message) => (
-            <MessageBubble key={message.id} message={message} />
-          ))}
-
-          {pending && (
-            <>
-              <MessageBubble message={pending.user} />
-              {pending.assistant.content ? (
-                <MessageBubble message={pending.assistant} streaming />
-              ) : (
-                <div className="flex justify-start">
-                  <div className="rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white px-3.5 py-2.5 text-sm text-slate-400">
-                    正在思考…
-                  </div>
+            {showEmptyState && (
+              <div className="space-y-3 py-6 text-center">
+                <p className="text-sm text-slate-500">问点什么吧，比如：</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  {QUICK_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void send(prompt)}
+                      className="rounded-full border border-slate-200 px-3 py-1.5 text-xs text-slate-600 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
                 </div>
-              )}
-            </>
-          )}
-
-          <div ref={bottomRef} />
-        </div>
-
-        <ErrorText error={messagesQuery.error} />
-        <ErrorText error={error} />
-        <ErrorText error={clearMutation.error} />
-
-        <form
-          className="mt-3 space-y-2"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void send(draft)
-          }}
-        >
-          <label className="flex items-center gap-2 text-xs text-slate-600">
-            <input
-              type="checkbox"
-              checked={useKnowledge}
-              disabled={isBusy}
-              onChange={(event) => setUseKnowledge(event.target.checked)}
-              className="h-4 w-4 accent-[var(--color-accent)]"
-            />
-            引用知识库作答
-          </label>
-          <div className="flex items-end gap-2">
-            <textarea
-              value={draft}
-              rows={2}
-              disabled={isBusy}
-              placeholder="输入你的问题，Enter 发送，Shift+Enter 换行"
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault()
-                  void send(draft)
-                }
-              }}
-              className="min-w-0 flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent-border/60 disabled:bg-slate-50 disabled:text-slate-400"
-            />
-            {isBusy ? (
-              <Button type="button" variant="ghost" onClick={stop}>
-                停止生成
-              </Button>
-            ) : (
-              <Button type="submit" disabled={draft.trim() === ''}>
-                发送
-              </Button>
+              </div>
             )}
+
+            {messages.map((message) => (
+              <MessageBubble key={message.id} message={message} />
+            ))}
+
+            {pendingHere && (
+              <>
+                <MessageBubble message={pendingHere.user} />
+                {pendingHere.assistant.content ? (
+                  <MessageBubble message={pendingHere.assistant} streaming />
+                ) : (
+                  <div className="flex justify-start">
+                    <div className="rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white px-3.5 py-2.5 text-sm text-slate-400">
+                      正在思考…
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div ref={bottomRef} />
           </div>
-        </form>
-      </Card>
+
+          <ErrorText error={messagesQuery.error} />
+          <ErrorText error={error} />
+
+          <form
+            className="mt-3 space-y-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void send(draft)
+            }}
+          >
+            <label className="flex items-center gap-2 text-xs text-slate-600">
+              <input
+                type="checkbox"
+                checked={useKnowledge}
+                disabled={isBusy}
+                onChange={(event) => setUseKnowledge(event.target.checked)}
+                className="h-4 w-4 accent-[var(--color-accent)]"
+              />
+              引用知识库作答
+            </label>
+            <div className="flex items-end gap-2">
+              <textarea
+                value={draft}
+                rows={2}
+                disabled={isBusy}
+                placeholder="输入你的问题，Enter 发送，Shift+Enter 换行"
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault()
+                    void send(draft)
+                  }
+                }}
+                className="min-w-0 flex-1 resize-none rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-accent focus:ring-2 focus:ring-accent-border/60 disabled:bg-slate-50 disabled:text-slate-400"
+              />
+              {isBusy ? (
+                <Button type="button" variant="ghost" onClick={stop}>
+                  停止生成
+                </Button>
+              ) : (
+                <Button type="submit" disabled={draft.trim() === ''}>
+                  发送
+                </Button>
+              )}
+            </div>
+          </form>
+        </Card>
+      </div>
     </div>
   )
 }

@@ -330,8 +330,20 @@ class ChatMessageOut(BaseModel):
         return [] if value is None else value
 
 
+class ChatConversationOut(BaseModel):
+    """A conversation in the list; ``message_count`` comes from an aggregate."""
+
+    id: int
+    title: str
+    message_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
 class ChatSendIn(BaseModel):
     content: str = Field(min_length=1, max_length=2000)
+    # Every message belongs to exactly one conversation; missing it is a 422.
+    conversation_id: int = Field(ge=1)
     # Opt out per message; retrieval is skipped entirely when false.
     use_knowledge: bool = True
 

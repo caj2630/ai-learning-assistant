@@ -44,8 +44,11 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 30.0
     # How many previous messages are replayed to the model as conversation context.
     chat_history_limit: int = 20
-    # Hard cap on stored chat messages per user; oldest are trimmed beyond this.
+    # Hard cap on stored chat messages per conversation; oldest are trimmed beyond this.
     chat_message_cap: int = 200
+    # Hard cap on stored conversations per user; the least recently active one is
+    # dropped (with its messages) when a new conversation pushes past this.
+    chat_conversation_cap: int = 50
 
     # Knowledge base: import quotas and retrieval tuning.
     kb_max_file_bytes: int = 5 * 1024 * 1024

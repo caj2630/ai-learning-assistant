@@ -121,6 +121,33 @@ def _add_missing_columns(connection, table: str) -> None:
             logger.warning("%s.%s 补列失败（可能已存在）：%s", table, column, exc)
 
 
+def _upgrade_chat_messages(connection, columns: set[str]) -> None:
+    """Add ``conversation_id`` to pre-conversation databases and drop legacy rows.
+
+    Messages written before conversations existed cannot be attributed to one, so
+    they are discarded instead of migrated (agreed for this release). The column
+    carries no foreign key: SQLite cannot add one with ``ALTER TABLE``, so
+    referential integrity on upgraded databases is kept by the application.
+
+    Callers must pass a non-empty ``columns`` set, i.e. the table exists.
+    """
+    if "conversation_id" not in columns:
+        try:
+            connection.exec_driver_sql(
+                "ALTER TABLE chat_messages ADD COLUMN conversation_id INTEGER"
+            )
+        except OperationalError as exc:  # pragma: no cover - concurrent DDL
+            logger.warning("chat_messages.conversation_id 补列失败（可能已存在）：%s", exc)
+            return
+    # Also runs when the column already exists: a previous startup may have
+    # added it and died before the cleanup. Cheap when there is nothing to drop.
+    dropped = connection.exec_driver_sql(
+        "DELETE FROM chat_messages WHERE conversation_id IS NULL"
+    ).rowcount
+    if dropped:
+        logger.info("丢弃 %d 条无会话归属的旧对话消息", dropped)
+
+
 def ensure_schema(engine: Engine) -> bool:
     """Create the FTS5 index and add columns introduced after the first release.
 
@@ -149,6 +176,8 @@ def ensure_schema(engine: Engine) -> bool:
             connection.exec_driver_sql(
                 "UPDATE chat_messages SET citations = '[]' WHERE citations IS NULL"
             )
+        if columns:
+            _upgrade_chat_messages(connection, columns)
 
         for table in _ADDED_COLUMNS:
             _add_missing_columns(connection, table)

@@ -1,18 +1,26 @@
-"""Schema bootstrap for the knowledge base: FTS index and the citations column."""
+"""Schema bootstrap: FTS index, the citations column and the conversation upgrade."""
 
 import sqlalchemy as sa
 
 from app.services import knowledge
 
 
-def _schema_engine(with_citations: bool = False) -> sa.Engine:
+def _schema_engine(
+    with_citations: bool = False, with_conversation_id: bool = False
+) -> sa.Engine:
     """A database created before this change.
 
     Without ``with_citations`` the table predates the column entirely; with it
     the column exists but rows may still hold NULL (written before backfill).
+    ``with_conversation_id`` marks a database that already has the column, so
+    rows can be attributed to a conversation.
     """
     engine = sa.create_engine("sqlite://")
-    tail = ", citations TEXT" if with_citations else ""
+    tail = ""
+    if with_citations:
+        tail += ", citations TEXT"
+    if with_conversation_id:
+        tail += ", conversation_id INTEGER"
     with engine.begin() as connection:
         connection.exec_driver_sql(
             "CREATE TABLE chat_messages ("
@@ -47,14 +55,18 @@ def test_ensure_schema_is_idempotent():
 
 
 def test_ensure_schema_backfills_null_citations():
-    """Rows written before the column existed must not 500 the history endpoint."""
-    engine = _schema_engine(with_citations=True)
+    """Rows written before the column existed must not 500 the history endpoint.
+
+    Rows must already belong to a conversation: messages without one are dropped
+    by the conversation upgrade (see the tests below).
+    """
+    engine = _schema_engine(with_citations=True, with_conversation_id=True)
     with engine.begin() as connection:
         connection.exec_driver_sql(
             "INSERT INTO chat_messages "
-            "(id, user_id, role, content, generated_by, created_at, citations) "
-            "VALUES (1, 1, 'user', '旧消息', 'llm', '2026-01-01 00:00:00', NULL), "
-            "(2, 1, 'assistant', '旧回复', 'llm', '2026-01-01 00:00:01', '[]')"
+            "(id, user_id, conversation_id, role, content, generated_by, created_at, citations) "
+            "VALUES (1, 1, 7, 'user', '旧消息', 'llm', '2026-01-01 00:00:00', NULL), "
+            "(2, 1, 7, 'assistant', '旧回复', 'llm', '2026-01-01 00:00:01', '[]')"
         )
 
     knowledge.ensure_schema(engine)
@@ -64,6 +76,51 @@ def test_ensure_schema_backfills_null_citations():
             "SELECT id, citations FROM chat_messages ORDER BY id"
         ).all()
     assert rows == [(1, "[]"), (2, "[]")]
+
+
+def test_ensure_schema_adds_conversation_id_and_drops_legacy_rows():
+    """Pre-conversation rows cannot be attributed to a conversation: they go."""
+    engine = _legacy_engine()
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO chat_messages "
+            "(id, user_id, role, content, generated_by, created_at) "
+            "VALUES (1, 1, 'user', '旧消息', 'llm', '2026-01-01 00:00:00')"
+        )
+
+    knowledge.ensure_schema(engine)
+
+    assert "conversation_id" in _columns(engine, "chat_messages")
+    with engine.begin() as connection:
+        remaining = connection.exec_driver_sql(
+            "SELECT count(*) FROM chat_messages"
+        ).scalar()
+    assert remaining == 0
+
+
+def test_ensure_schema_keeps_rows_that_belong_to_a_conversation():
+    engine = _schema_engine(with_citations=True, with_conversation_id=True)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO chat_messages "
+            "(id, user_id, conversation_id, role, content, generated_by, created_at, citations) "
+            "VALUES (1, 1, 7, 'user', '消息', 'llm', '2026-01-01 00:00:00', '[]')"
+        )
+
+    knowledge.ensure_schema(engine)
+
+    with engine.begin() as connection:
+        rows = connection.exec_driver_sql(
+            "SELECT id, conversation_id FROM chat_messages"
+        ).all()
+    assert rows == [(1, 7)]
+
+
+def test_ensure_schema_survives_a_missing_chat_messages_table():
+    """A half-initialised database must not break startup."""
+    engine = sa.create_engine("sqlite://")
+
+    assert knowledge.ensure_schema(engine) is True
 
 
 def test_ensure_schema_creates_the_fts_index():

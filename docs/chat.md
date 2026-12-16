@@ -1,22 +1,51 @@
 # AI 对话（chat）
 
-## 接口
+对话按**会话**分组：每条消息属于且只属于一个会话，会话之间上下文互不串味。
+
+## 会话接口
 
 ```bash
-# 历史消息（按时间正序，最多 100 条）
-curl -b cookies.txt http://localhost:8000/api/chat/messages
+# 会话列表（按最后活跃倒序，默认最多 50 条）
+curl -b cookies.txt http://localhost:8000/api/chat/conversations
+
+# 新建空会话（标题为「新对话」）
+curl -b cookies.txt -X POST http://localhost:8000/api/chat/conversations
+
+# 删除会话及其全部消息
+curl -b cookies.txt -X DELETE http://localhost:8000/api/chat/conversations/3
+```
+
+列表每条形如 `{"id": 3, "title": "这周该优先复习哪一科？", "message_count": 2, "created_at": "…", "updated_at": "…"}`。
+
+行为约定：
+
+- **排序**：`updated_at` 倒序；会话收到新消息时刷新 `updated_at`，最近用过的排最前。
+- **标题**：新建时为「新对话」；首条用户消息落库后用其内容前 30 字符覆盖（换行折叠为空格），
+  后续消息不再改写标题。
+- **删除**：同一事务内先删消息再删会话，返回 `204`；会话不存在或属于他人返回 `404`。
+- **条数上限**：单用户最多保留 `CHAT_CONVERSATION_CAP`（默认 50）个会话，新建时超出则连同消息
+  删除最久未活跃的会话。
+- **限流**：新建走 `RATE_LIMIT_CHAT`（默认 `20/minute`），删除走 `RATE_LIMIT_DEFAULT`
+  （默认 `120/minute`）；超限返回 `429` 且不产生任何会话或消息变更。
+- **隔离**：会话与其消息都按 `user_id` 过滤，删除账号时随 `users` 级联删除。
+
+## 消息接口
+
+```bash
+# 某个会话的历史消息（按时间正序，最多 100 条）
+curl -b cookies.txt 'http://localhost:8000/api/chat/messages?conversation_id=3'
 
 # 发送消息，返回用户消息与助手回复
 curl -b cookies.txt -X POST http://localhost:8000/api/chat/messages \
   -H 'Content-Type: application/json' \
-  -d '{"content":"这周该优先复习哪一科？"}'
-
-# 清空自己的对话记录
-curl -b cookies.txt -X DELETE http://localhost:8000/api/chat/messages
+  -d '{"content":"这周该优先复习哪一科？","conversation_id":3}'
 
 # 查看助手能看到的数据（用于自查回答依据）
 curl -b cookies.txt http://localhost:8000/api/chat/context
 ```
+
+`conversation_id` **必填**：发送（流式与非流式）与历史查询都必须在请求里指明会话，
+缺失返回 `422`；会话不存在或属于他人返回 `404`，两种情况都不产生任何消息记录。
 
 发送成功返回 `201`，body 形如：
 
@@ -29,6 +58,9 @@ curl -b cookies.txt http://localhost:8000/api/chat/context
 
 `generated_by` 为 `llm` 表示模型生成，`rules` 表示模型不可用时的规则兜底。
 
+> 原 `DELETE /api/chat/messages`（清空该用户全部对话记录）已下线，调用返回 `404` / `405`；
+> 改为逐会话删除。
+
 ## 知识库检索增强
 
 发送消息时，后端先用消息内容在考生自己的知识库里检索片段（见 `docs/knowledge-base.md`），
@@ -40,7 +72,7 @@ curl -b cookies.txt http://localhost:8000/api/chat/context
 # 本条消息不检索知识库
 curl -b cookies.txt -X POST http://localhost:8000/api/chat/messages \
   -H 'Content-Type: application/json' \
-  -d '{"content":"现金流量表怎么编制？","use_knowledge":false}'
+  -d '{"content":"现金流量表怎么编制？","conversation_id":3,"use_knowledge":false}'
 ```
 
 助手消息新增 `citations` 字段，记录这次回答引用了哪些知识库来源；没有引用时为空数组：
@@ -98,7 +130,7 @@ curl -b cookies.txt -X POST http://localhost:8000/api/chat/messages \
 ```bash
 curl -b cookies.txt -N -X POST http://localhost:8000/api/chat/messages/stream \
   -H 'Content-Type: application/json' \
-  -d '{"content":"今天该优先学什么？"}'
+  -d '{"content":"今天该优先学什么？","conversation_id":3}'
 ```
 
 事件顺序：
@@ -119,7 +151,7 @@ curl -b cookies.txt -N -X POST http://localhost:8000/api/chat/messages/stream \
 - **中途失败**：已推送部分内容后模型中断，发 `error` 事件并保留已有内容，**不会**在后面拼接规则回复。
 - **降级**：模型在流开始前就不可用（未配 key、连接失败），规则回复作为单个 `delta` 推送，
   `generated_by` 标为 `rules`。
-- **错误码**：401 / 422 / 429 在流开始前返回，不产生任何消息记录。
+- **错误码**：401 / 404 / 422 / 429 在流开始前返回，不产生任何消息记录。
 
 ### 反向代理
 
@@ -139,7 +171,11 @@ location /api/chat/ {
 `TextDecoder({ stream: true })`（保证跨 chunk 的多字节字符不丢字）。`EventSource` 不支持 POST 和
 自定义头，这里不用它。`signal` 传 `AbortController.signal` 即可中途停止。
 
-前端在流式接口返回 404/405 时自动回退到非流式 `POST /api/chat/messages`，后端可独立升级。
+前端在流式接口返回 404/405 时自动回退到非流式 `POST /api/chat/messages`。
+
+对话页（`src/pages/ChatPage.tsx`）是双栏：左侧会话列表（新建 / 切换 / 删除），右侧当前会话。
+当前会话 ID 同步在 URL 查询参数 `?c=<id>`，刷新后仍在原会话；URL 里的会话不存在时回退到最近一条。
+消息缓存按 `['chat','messages', conversationId]` 区分，发送成功后刷新会话列表以更新标题与排序。
 
 ## 上下文
 
@@ -152,21 +188,32 @@ location /api/chat/ {
 - 今日任务、逾期任务（各取前若干条）、待办总数
 - 掌握度偏低（≤3）的任务
 
-最近 `CHAT_HISTORY_LIMIT`（默认 20）条消息作为多轮上下文回放；单用户最多保留
-`CHAT_MESSAGE_CAP`（默认 200）条，超出后自动裁掉最旧的。
+最近 `CHAT_HISTORY_LIMIT`（默认 20）条消息作为多轮上下文回放，**只取当前会话**；
+单个会话最多保留 `CHAT_MESSAGE_CAP`（默认 200）条，超出后自动裁掉该会话最旧的。
 
 ## 配置
 
 | 环境变量 | 说明 |
 |---|---|
 | `LLM_CHAT_MODEL` | 对话用模型 |
-| `CHAT_HISTORY_LIMIT` | 回放给模型的历史条数 |
-| `CHAT_MESSAGE_CAP` | 单用户消息存储上限 |
-| `RATE_LIMIT_CHAT` | 发送接口限流，默认 `20/minute` |
+| `CHAT_HISTORY_LIMIT` | 回放给模型的历史条数（当前会话内） |
+| `CHAT_MESSAGE_CAP` | 单会话消息存储上限 |
+| `CHAT_CONVERSATION_CAP` | 单用户会话数量上限，默认 50 |
+| `RATE_LIMIT_CHAT` | 发送与新建会话接口限流，默认 `20/minute` |
+| `RATE_LIMIT_DEFAULT` | 删除会话接口限流，默认 `120/minute` |
 
 未配置 `LLM_API_KEY` 或调用失败时不会报错，而是返回基于数据的规则回复
 （`fallback_reply`），并在消息上标记 `generated_by = "rules"`。
 
+## 升级与迁移
+
+- 项目没有迁移工具：启动时 `create_all()` 建新表 `chat_conversations`，`ensure_schema()`
+  幂等地给 `chat_messages` 补 `conversation_id` 列（SQLite `ADD COLUMN` 不能补外键，引用完整性
+  由应用层保证，删除会话时显式先删消息）。
+- **补列后无会话归属的旧消息会被丢弃**（升级前的扁平历史无法归入任何会话），日志里记录删除行数。
+  升级前请先备份 `app.db`。
+- 前后端必须同版本发布：旧前端不带 `conversation_id` 会收到 `422`。
+
 ## 数据隔离
 
-`chat_messages` 按 `user_id` 过滤，删除账号时随 `users` 级联删除。
+`chat_conversations` 与 `chat_messages` 都按 `user_id` 过滤，删除账号时随 `users` 级联删除。

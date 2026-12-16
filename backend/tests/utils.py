@@ -18,6 +18,36 @@ def login(client, email: str = "a@example.com", password: str = "Password123"):
     return client.post("/api/auth/login", json={"email": email, "password": password})
 
 
+def create_conversation(client, title: str | None = None) -> dict:
+    """Create an empty chat conversation and return it."""
+    response = client.post("/api/chat/conversations")
+    assert response.status_code == 201, response.text
+    conversation = response.json()
+    if title is not None:
+        assert conversation["title"] == title
+    return conversation
+
+
+def chat_history(client, conversation_id: int) -> list[dict]:
+    return client.get(
+        "/api/chat/messages", params={"conversation_id": conversation_id}
+    ).json()
+
+
+def send_message(client, conversation_id: int, content: str, **extra):
+    return client.post(
+        "/api/chat/messages",
+        json={"content": content, "conversation_id": conversation_id, **extra},
+    )
+
+
+def stream_message(client, conversation_id: int, content: str, **extra):
+    return client.post(
+        "/api/chat/messages/stream",
+        json={"content": content, "conversation_id": conversation_id, **extra},
+    )
+
+
 def create_exam(
     client, name: str = "四级", days_ahead: int = 30, daily_minutes: int = 60
 ) -> dict:

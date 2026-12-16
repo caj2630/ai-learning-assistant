@@ -1,20 +1,27 @@
-"""AI chat routes: history, send (blocking and streaming), clear."""
+"""AI chat routes: conversations, per-conversation history, send (blocking and streaming)."""
 
 import json
 import logging
 from collections.abc import Iterator
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session as OrmSession
 
 from ..config import get_settings
 from ..db import SessionLocal, get_db
 from ..deps import get_current_user
-from ..limiter import CHAT_LIMIT, limiter
-from ..models import ChatMessage, User
-from ..schemas import ChatMessageOut, ChatReplyOut, ChatSendIn
+from ..limiter import CHAT_LIMIT, DEFAULT_LIMIT, limiter
+from ..models import (
+    CONVERSATION_TITLE_DEFAULT,
+    CONVERSATION_TITLE_MAX,
+    ChatConversation,
+    ChatMessage,
+    User,
+    utcnow,
+)
+from ..schemas import ChatConversationOut, ChatMessageOut, ChatReplyOut, ChatSendIn
 from ..services.chat import build_context, fallback_reply
 from ..services.knowledge import build_reference_block, search
 from ..services.llm import LLMClient, LLMError, get_llm_client
@@ -36,22 +43,204 @@ def _sse(event: str, payload: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def _history_for_model(db: OrmSession, user_id: int) -> list[dict]:
-    """Most recent messages in chronological order, capped for the prompt."""
+# ---------------------------------------------------------------------------
+# Conversations
+# ---------------------------------------------------------------------------
+
+
+def _get_owned_conversation(
+    db: OrmSession, user: User, conversation_id: int
+) -> ChatConversation:
+    """The conversation, or 404 — which also covers "belongs to someone else".
+
+    A 403 would confirm that the id exists; 404 leaks nothing.
+    """
+    conversation = db.scalar(
+        select(ChatConversation).where(
+            ChatConversation.id == conversation_id,
+            ChatConversation.user_id == user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
+    return conversation
+
+
+def _title_from(content: str) -> str:
+    """First slice of the message, fit for a list entry.
+
+    Control characters (newlines included) become spaces so a multi-line
+    question does not turn into one run-on word.
+    """
+    cleaned = "".join(char if char.isprintable() else " " for char in content)
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:CONVERSATION_TITLE_MAX] or CONVERSATION_TITLE_DEFAULT
+
+
+def _touch_conversation(
+    db: OrmSession, conversation: ChatConversation, first_message: str
+) -> None:
+    """Bump ``updated_at``; name the conversation while it is still unnamed.
+
+    The default title doubles as the "not named yet" marker, so no extra column
+    is needed to tell a generated title from the placeholder.
+    """
+    values: dict = {"updated_at": utcnow()}
+    if conversation.title == CONVERSATION_TITLE_DEFAULT:
+        values["title"] = _title_from(first_message)
+    db.execute(
+        update(ChatConversation)
+        .where(ChatConversation.id == conversation.id)
+        .values(**values)
+    )
+
+
+def _trim_conversations(db: OrmSession, user_id: int) -> int:
+    """Drop the least recently active conversations beyond the per-user cap."""
+    keep_ids = db.scalars(
+        select(ChatConversation.id)
+        .where(ChatConversation.user_id == user_id)
+        .order_by(ChatConversation.updated_at.desc(), ChatConversation.id.desc())
+        .limit(settings.chat_conversation_cap)
+    ).all()
+    if len(keep_ids) < settings.chat_conversation_cap:
+        return 0
+
+    stale_ids = db.scalars(
+        select(ChatConversation.id).where(
+            ChatConversation.user_id == user_id,
+            ChatConversation.id.notin_(keep_ids),
+        )
+    ).all()
+    if not stale_ids:
+        return 0
+
+    # Explicit, because upgraded databases carry ``conversation_id`` without a
+    # foreign key and would not cascade.
+    db.execute(delete(ChatMessage).where(ChatMessage.conversation_id.in_(stale_ids)))
+    db.execute(delete(ChatConversation).where(ChatConversation.id.in_(stale_ids)))
+    logger.info(
+        "会话数超过上限 %s，裁掉 %d 个最久未活跃的会话",
+        settings.chat_conversation_cap,
+        len(stale_ids),
+    )
+    return len(stale_ids)
+
+
+@router.get("/chat/conversations", response_model=list[ChatConversationOut])
+def list_conversations(
+    limit: int = Query(default=50, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> list[ChatConversationOut]:
+    conversations = db.scalars(
+        select(ChatConversation)
+        .where(ChatConversation.user_id == user.id)
+        .order_by(ChatConversation.updated_at.desc(), ChatConversation.id.desc())
+        .limit(limit)
+    ).all()
+    if not conversations:
+        return []
+
+    counts = dict(
+        db.execute(
+            select(ChatMessage.conversation_id, func.count(ChatMessage.id))
+            .where(ChatMessage.conversation_id.in_([c.id for c in conversations]))
+            .group_by(ChatMessage.conversation_id)
+        ).all()
+    )
+    return [
+        ChatConversationOut(
+            id=conversation.id,
+            title=conversation.title,
+            message_count=counts.get(conversation.id, 0),
+            created_at=conversation.created_at,
+            updated_at=conversation.updated_at,
+        )
+        for conversation in conversations
+    ]
+
+
+@router.post(
+    "/chat/conversations",
+    response_model=ChatConversationOut,
+    status_code=status.HTTP_201_CREATED,
+)
+@limiter.limit(CHAT_LIMIT)
+def create_conversation(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> ChatConversationOut:
+    now = utcnow()
+    conversation = ChatConversation(
+        user_id=user.id,
+        title=CONVERSATION_TITLE_DEFAULT,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(conversation)
+    db.flush()
+    _trim_conversations(db, user.id)
+    db.commit()
+    db.refresh(conversation)
+    return ChatConversationOut(
+        id=conversation.id,
+        title=conversation.title,
+        message_count=0,
+        created_at=conversation.created_at,
+        updated_at=conversation.updated_at,
+    )
+
+
+@router.delete(
+    "/chat/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+@limiter.limit(DEFAULT_LIMIT)
+def delete_conversation(
+    request: Request,
+    conversation_id: int,
+    user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> Response:
+    conversation = _get_owned_conversation(db, user, conversation_id)
+    # Messages first, in the same transaction: an upgraded database has no
+    # foreign key on ``conversation_id``, so the database will not cascade.
+    db.execute(
+        delete(ChatMessage).where(
+            ChatMessage.conversation_id == conversation.id,
+            ChatMessage.user_id == user.id,
+        )
+    )
+    db.delete(conversation)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Messages
+# ---------------------------------------------------------------------------
+
+
+def _history_for_model(db: OrmSession, user_id: int, conversation_id: int) -> list[dict]:
+    """Most recent messages of this conversation, in chronological order."""
     rows = db.scalars(
         select(ChatMessage)
-        .where(ChatMessage.user_id == user_id)
+        .where(
+            ChatMessage.user_id == user_id,
+            ChatMessage.conversation_id == conversation_id,
+        )
         .order_by(ChatMessage.id.desc())
         .limit(settings.chat_history_limit)
     ).all()
     return [{"role": row.role, "content": row.content} for row in reversed(rows)]
 
 
-def _trim_storage(db: OrmSession, user_id: int) -> None:
-    """Keep at most ``chat_message_cap`` messages per user."""
+def _trim_storage(db: OrmSession, conversation_id: int) -> None:
+    """Keep at most ``chat_message_cap`` messages in this conversation."""
     keep_ids = db.scalars(
         select(ChatMessage.id)
-        .where(ChatMessage.user_id == user_id)
+        .where(ChatMessage.conversation_id == conversation_id)
         .order_by(ChatMessage.id.desc())
         .limit(settings.chat_message_cap)
     ).all()
@@ -59,7 +248,8 @@ def _trim_storage(db: OrmSession, user_id: int) -> None:
         return
     db.execute(
         delete(ChatMessage).where(
-            ChatMessage.user_id == user_id, ChatMessage.id.notin_(keep_ids)
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.id.notin_(keep_ids),
         )
     )
 
@@ -84,20 +274,27 @@ def _retrieve_references(
 
 @router.get("/chat/messages", response_model=list[ChatMessageOut])
 def list_messages(
+    conversation_id: int = Query(ge=1),
     limit: int = Query(default=100, ge=1, le=200),
     user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
 ) -> list[ChatMessage]:
+    _get_owned_conversation(db, user, conversation_id)
     rows = db.scalars(
         select(ChatMessage)
-        .where(ChatMessage.user_id == user.id)
+        .where(
+            ChatMessage.user_id == user.id,
+            ChatMessage.conversation_id == conversation_id,
+        )
         .order_by(ChatMessage.id.desc())
         .limit(limit)
     ).all()
     return list(reversed(rows))
 
 
-@router.post("/chat/messages", response_model=ChatReplyOut, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/chat/messages", response_model=ChatReplyOut, status_code=status.HTTP_201_CREATED
+)
 @limiter.limit(CHAT_LIMIT)
 def send_message(
     request: Request,
@@ -106,9 +303,16 @@ def send_message(
     db: OrmSession = Depends(get_db),
     llm: LLMClient = Depends(get_llm_client),
 ) -> ChatReplyOut:
-    user_message = ChatMessage(user_id=user.id, role="user", content=payload.content)
+    conversation = _get_owned_conversation(db, user, payload.conversation_id)
+    user_message = ChatMessage(
+        user_id=user.id,
+        conversation_id=conversation.id,
+        role="user",
+        content=payload.content,
+    )
     db.add(user_message)
     db.flush()
+    _touch_conversation(db, conversation, payload.content)
 
     context = build_context(db, user, local_today(user.timezone))
     references, citations = _retrieve_references(
@@ -116,7 +320,9 @@ def send_message(
     )
     try:
         reply = llm.chat(
-            _history_for_model(db, user.id), context, references=references
+            _history_for_model(db, user.id, conversation.id),
+            context,
+            references=references,
         )
         generated_by = "llm"
     except LLMError:
@@ -127,6 +333,7 @@ def send_message(
 
     assistant_message = ChatMessage(
         user_id=user.id,
+        conversation_id=conversation.id,
         role="assistant",
         content=reply,
         generated_by=generated_by,
@@ -134,7 +341,7 @@ def send_message(
     )
     db.add(assistant_message)
     db.flush()
-    _trim_storage(db, user.id)
+    _trim_storage(db, conversation.id)
     db.commit()
     db.refresh(user_message)
     db.refresh(assistant_message)
@@ -161,12 +368,19 @@ def stream_message(
     ``done`` (saved assistant message). Errors after the stream starts are sent
     as ``error`` because the status code can no longer change.
     """
-    user_message = ChatMessage(user_id=user.id, role="user", content=payload.content)
+    conversation = _get_owned_conversation(db, user, payload.conversation_id)
+    user_message = ChatMessage(
+        user_id=user.id,
+        conversation_id=conversation.id,
+        role="user",
+        content=payload.content,
+    )
     db.add(user_message)
     db.flush()
+    _touch_conversation(db, conversation, payload.content)
 
     context = build_context(db, user, local_today(user.timezone))
-    history = _history_for_model(db, user.id)
+    history = _history_for_model(db, user.id, conversation.id)
     references, citations = _retrieve_references(
         db, user, payload.content, payload.use_knowledge
     )
@@ -177,6 +391,7 @@ def stream_message(
     return StreamingResponse(
         _reply_events(
             user.id,
+            conversation.id,
             user_payload,
             history,
             context,
@@ -191,6 +406,7 @@ def stream_message(
 
 def _persist_assistant(
     user_id: int,
+    conversation_id: int,
     content: str,
     generated_by: str,
     citations: list[dict] | None = None,
@@ -199,6 +415,7 @@ def _persist_assistant(
     with SessionLocal() as session:
         message = ChatMessage(
             user_id=user_id,
+            conversation_id=conversation_id,
             role="assistant",
             content=content,
             generated_by=generated_by,
@@ -206,7 +423,7 @@ def _persist_assistant(
         )
         session.add(message)
         session.flush()
-        _trim_storage(session, user_id)
+        _trim_storage(session, conversation_id)
         session.commit()
         session.refresh(message)
         return ChatMessageOut.model_validate(message).model_dump(mode="json")
@@ -214,6 +431,7 @@ def _persist_assistant(
 
 def _reply_events(
     user_id: int,
+    conversation_id: int,
     user_payload: dict,
     history: list[dict],
     context: dict,
@@ -254,7 +472,7 @@ def _reply_events(
             return
 
         saved = _persist_assistant(
-            user_id, "".join(buffer), generated_by, used_citations
+            user_id, conversation_id, "".join(buffer), generated_by, used_citations
         )
         finished = True
         yield _sse("done", {"assistant_message": saved})
@@ -263,18 +481,8 @@ def _reply_events(
         # instead of dropping it, and never write an empty assistant message.
         if not finished and buffer:
             _persist_assistant(
-                user_id, "".join(buffer), generated_by, used_citations
+                user_id, conversation_id, "".join(buffer), generated_by, used_citations
             )
-
-
-@router.delete("/chat/messages", status_code=status.HTTP_204_NO_CONTENT)
-def clear_messages(
-    user: User = Depends(get_current_user),
-    db: OrmSession = Depends(get_db),
-) -> Response:
-    db.execute(delete(ChatMessage).where(ChatMessage.user_id == user.id))
-    db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/chat/context")

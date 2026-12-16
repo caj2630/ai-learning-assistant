@@ -1,16 +1,28 @@
+"""AI chat: conversations, per-conversation history, sending, streaming, retrieval."""
+
 import json
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db import SessionLocal
-from app.models import ChatMessage, User
+from app.models import ChatConversation, ChatMessage, User
 from app.routers import chat as chat_router
 from app.routers.chat import _reply_events
 from app.schemas import ChatMessageOut
 from app.services.chat import build_context
 from app.services.stats import local_today
-from tests.utils import create_exam, create_subject, create_task, register
+from tests.utils import (
+    chat_history,
+    create_conversation,
+    create_exam,
+    create_subject,
+    create_task,
+    login,
+    register,
+    send_message,
+    stream_message,
+)
 
 
 def parse_events(text: str) -> list[tuple[str, dict]]:
@@ -34,23 +46,38 @@ def read_events(response) -> list[tuple[str, dict]]:
     return parse_events(response.text)
 
 
-def drain_and_close(fake_llm, after_event: str, **kwargs) -> list[tuple[str, dict]]:
+def drain_and_close(fake_llm, after_event: str, **kwargs) -> tuple[list, int]:
     """Consume the reply stream and close it early, like a hanging-up client.
 
     ``TestClient`` always drains the full body, so it cannot express a client
     that goes away mid-stream. Closing the generator is what actually happens
     when the browser aborts: ``GeneratorExit`` fires inside the ``finally``.
+
+    Returns the events seen so far and the conversation they belong to.
     """
     with SessionLocal() as db:
         user = db.scalar(select(User).order_by(User.id.desc()))
         context = build_context(db, user, local_today(user.timezone))
         user_id = user.id
+        conversation = ChatConversation(user_id=user_id, title="测试会话")
+        db.add(conversation)
+        db.flush()
+        conversation_id = conversation.id
         # The route saves the user message before the stream opens.
-        db.add(ChatMessage(user_id=user_id, role="user", content="你好"))
+        db.add(
+            ChatMessage(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                role="user",
+                content="你好",
+            )
+        )
         db.commit()
 
     events: list[tuple[str, dict]] = []
-    stream = _reply_events(user_id, {"id": 0}, [], context, fake_llm["client"], **kwargs)
+    stream = _reply_events(
+        user_id, conversation_id, {"id": 0}, [], context, fake_llm["client"], **kwargs
+    )
     try:
         for raw in stream:
             events.extend(parse_events(raw))
@@ -58,18 +85,206 @@ def drain_and_close(fake_llm, after_event: str, **kwargs) -> list[tuple[str, dic
                 break
     finally:
         stream.close()
-    return events
+    return events, conversation_id
+
+
+# --------------------------------------------------------------------------- auth
 
 
 def test_chat_requires_auth(client):
+    assert client.get("/api/chat/conversations").status_code == 401
+    assert client.post("/api/chat/conversations").status_code == 401
     assert client.get("/api/chat/messages").status_code == 401
     assert client.post("/api/chat/messages", json={"content": "你好"}).status_code == 401
-    assert client.post("/api/chat/messages/stream", json={"content": "你好"}).status_code == 401
+    assert (
+        client.post("/api/chat/messages/stream", json={"content": "你好"}).status_code
+        == 401
+    )
+    assert client.delete("/api/chat/conversations/1").status_code == 401
+
+
+# --------------------------------------------------------------------------- conversations
+
+
+def test_new_conversation_is_empty_and_unnamed(client):
+    register(client)
+    conversation = create_conversation(client)
+
+    assert conversation["title"] == "新对话"
+    assert conversation["message_count"] == 0
+    assert chat_history(client, conversation["id"]) == []
+
+
+def test_conversation_list_is_empty_without_conversations(client):
+    register(client)
+    assert client.get("/api/chat/conversations").json() == []
+
+
+def test_conversation_list_carries_message_count(client, fake_llm):
+    register(client)
+    first = create_conversation(client)
+    second = create_conversation(client)
+    send_message(client, first["id"], "第一问")
+
+    listed = client.get("/api/chat/conversations").json()
+    by_id = {item["id"]: item for item in listed}
+    assert by_id[first["id"]]["message_count"] == 2
+    assert by_id[second["id"]]["message_count"] == 0
+
+
+def test_conversation_list_honours_limit(client):
+    register(client)
+    for _ in range(3):
+        create_conversation(client)
+
+    assert len(client.get("/api/chat/conversations").json()) == 3
+    assert len(client.get("/api/chat/conversations?limit=2").json()) == 2
+
+
+def test_conversation_list_is_isolated_between_users(client):
+    register(client, email="a@example.com")
+    create_conversation(client)
+    client.post("/api/auth/logout")
+
+    register(client, email="b@example.com")
+    assert client.get("/api/chat/conversations").json() == []
+
+
+def test_delete_conversation_removes_its_messages(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "你好")
+    assert chat_history(client, conversation["id"])
+
+    assert client.delete(f"/api/chat/conversations/{conversation['id']}").status_code == 204
+
+    assert client.get("/api/chat/conversations").json() == []
+    assert (
+        client.get(
+            "/api/chat/messages", params={"conversation_id": conversation["id"]}
+        ).status_code
+        == 404
+    )
+
+
+def test_delete_unknown_conversation_is_404(client):
+    register(client)
+    assert client.delete("/api/chat/conversations/999").status_code == 404
+
+
+def test_cannot_delete_another_users_conversation(client, fake_llm):
+    register(client, email="a@example.com")
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "A 的问题")
+    client.post("/api/auth/logout")
+
+    register(client, email="b@example.com")
+    assert (
+        client.delete(f"/api/chat/conversations/{conversation['id']}").status_code == 404
+    )
+
+    client.post("/api/auth/logout")
+    assert login(client, email="a@example.com").status_code == 200
+    assert len(chat_history(client, conversation["id"])) == 2
+
+
+def test_conversation_cap_drops_the_least_recently_active(client, fake_llm, monkeypatch):
+    register(client)
+    monkeypatch.setattr(chat_router.settings, "chat_conversation_cap", 2)
+
+    first = create_conversation(client)
+    second = create_conversation(client)
+    send_message(client, first["id"], "让第一个会话重新活跃")
+
+    third = create_conversation(client)
+
+    ids = [item["id"] for item in client.get("/api/chat/conversations").json()]
+    assert ids == [third["id"], first["id"]]
+    assert second["id"] not in ids
+    # The dropped conversation takes its messages with it.
+    assert (
+        client.get(
+            "/api/chat/messages", params={"conversation_id": second["id"]}
+        ).status_code
+        == 404
+    )
+    assert len(chat_history(client, first["id"])) == 2
+
+
+def test_create_conversation_is_rate_limited(client):
+    register(client)
+    for _ in range(20):
+        assert client.post("/api/chat/conversations").status_code == 201
+
+    assert client.post("/api/chat/conversations").status_code == 429
+    assert len(client.get("/api/chat/conversations?limit=200").json()) == 20
+
+
+def test_delete_conversation_is_rate_limited(client):
+    register(client)
+    for _ in range(120):
+        assert client.delete("/api/chat/conversations/999").status_code == 404
+
+    assert client.delete("/api/chat/conversations/999").status_code == 429
+
+
+# --------------------------------------------------------------------------- titles
+
+
+def test_first_message_names_the_conversation(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+
+    send_message(client, conversation["id"], "  这周该优先复习哪一科？\n第二行 ")
+
+    listed = client.get("/api/chat/conversations").json()
+    assert listed[0]["title"] == "这周该优先复习哪一科？ 第二行"
+
+
+def test_later_messages_do_not_rename_the_conversation(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "第一问")
+    send_message(client, conversation["id"], "第二问")
+
+    listed = client.get("/api/chat/conversations").json()
+    assert listed[0]["title"] == "第一问"
+
+
+def test_long_first_message_is_truncated_in_the_title(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "问" * 100)
+
+    title = client.get("/api/chat/conversations").json()[0]["title"]
+    assert len(title) == 30
+    assert "\n" not in title
+
+
+def test_new_message_moves_a_conversation_to_the_top(client, fake_llm):
+    register(client)
+    first = create_conversation(client)
+    second = create_conversation(client)
+    assert [c["id"] for c in client.get("/api/chat/conversations").json()] == [
+        second["id"],
+        first["id"],
+    ]
+
+    send_message(client, first["id"], "让第一个会话排上来")
+
+    assert [c["id"] for c in client.get("/api/chat/conversations").json()] == [
+        first["id"],
+        second["id"],
+    ]
+
+
+# --------------------------------------------------------------------------- sending
 
 
 def test_send_message_persists_both_sides(client, fake_llm):
     register(client)
-    response = client.post("/api/chat/messages", json={"content": "这周先学什么？"})
+    conversation = create_conversation(client)
+    response = send_message(client, conversation["id"], "这周先学什么？")
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["user_message"]["role"] == "user"
@@ -77,26 +292,97 @@ def test_send_message_persists_both_sides(client, fake_llm):
     assert body["assistant_message"]["role"] == "assistant"
     assert body["assistant_message"]["generated_by"] == "llm"
 
-    history = client.get("/api/chat/messages").json()
+    history = chat_history(client, conversation["id"])
     assert [m["role"] for m in history] == ["user", "assistant"]
     assert history[0]["content"] == "这周先学什么？"
 
 
 def test_send_message_rejects_blank(client, fake_llm):
     register(client)
-    assert client.post("/api/chat/messages", json={"content": "   "}).status_code == 422
-    assert client.post("/api/chat/messages", json={"content": ""}).status_code == 422
+    conversation = create_conversation(client)
+    assert send_message(client, conversation["id"], "   ").status_code == 422
+    assert send_message(client, conversation["id"], "").status_code == 422
+    assert chat_history(client, conversation["id"]) == []
+
+
+def test_send_without_conversation_is_rejected(client, fake_llm):
+    register(client)
+    response = client.post("/api/chat/messages", json={"content": "你好"})
+    assert response.status_code == 422
+    assert client.get("/api/chat/messages").status_code == 422
+
+
+def test_send_to_unknown_conversation_is_404(client, fake_llm):
+    register(client)
+    assert send_message(client, 999, "你好").status_code == 404
+    assert client.get("/api/chat/conversations").json() == []
+
+
+def test_send_to_another_users_conversation_is_404(client, fake_llm):
+    register(client, email="a@example.com")
+    conversation = create_conversation(client)
+    client.post("/api/auth/logout")
+
+    register(client, email="b@example.com")
+    assert send_message(client, conversation["id"], "偷看").status_code == 404
+    assert stream_message(client, conversation["id"], "偷看").status_code == 404
+
+    client.post("/api/auth/logout")
+    assert login(client, email="a@example.com").status_code == 200
+    assert chat_history(client, conversation["id"]) == []
+
+
+def test_history_is_scoped_to_one_conversation(client, fake_llm):
+    register(client)
+    first = create_conversation(client)
+    second = create_conversation(client)
+    send_message(client, first["id"], "第一个会话的问题")
+    send_message(client, second["id"], "第二个会话的问题")
+
+    assert [m["content"] for m in chat_history(client, first["id"])][0] == "第一个会话的问题"
+    assert [m["content"] for m in chat_history(client, second["id"])][0] == "第二个会话的问题"
+    assert len(chat_history(client, first["id"])) == 2
 
 
 def test_history_is_replayed_to_model(client, fake_llm):
     register(client)
-    client.post("/api/chat/messages", json={"content": "第一问"})
-    client.post("/api/chat/messages", json={"content": "第二问"})
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "第一问")
+    send_message(client, conversation["id"], "第二问")
 
     last_call = fake_llm["client"].chat_calls[-1]
     roles = [item["role"] for item in last_call["history"]]
     assert roles == ["user", "assistant", "user"]
     assert last_call["history"][0]["content"] == "第一问"
+
+
+def test_other_conversations_stay_out_of_the_context(client, fake_llm):
+    register(client)
+    first = create_conversation(client)
+    send_message(client, first["id"], "旧话题")
+
+    second = create_conversation(client)
+    send_message(client, second["id"], "新话题")
+
+    last_call = fake_llm["client"].chat_calls[-1]
+    assert [item["content"] for item in last_call["history"]] == ["新话题"]
+
+
+def test_message_cap_trims_only_the_current_conversation(
+    client, fake_llm, monkeypatch
+):
+    register(client)
+    monkeypatch.setattr(chat_router.settings, "chat_message_cap", 2)
+    first = create_conversation(client)
+    second = create_conversation(client)
+
+    send_message(client, first["id"], "一")
+    send_message(client, second["id"], "别的会话")
+    send_message(client, first["id"], "二")
+
+    history = chat_history(client, first["id"])
+    assert [m["content"] for m in history] == ["二", "已收到 3 条上下文"]
+    assert len(chat_history(client, second["id"])) == 2
 
 
 def test_context_carries_study_data(client, fake_llm):
@@ -116,30 +402,34 @@ def test_llm_failure_falls_back_to_rules(client, fake_llm):
     register(client)
     exam = create_exam(client, name="四级", days_ahead=20)
     create_task(client, exam["id"], title="背单词")
+    conversation = create_conversation(client)
     fake_llm["client"].fail = True
 
-    body = client.post("/api/chat/messages", json={"content": "今天学什么？"}).json()
+    body = send_message(client, conversation["id"], "今天学什么？").json()
     assert body["assistant_message"]["generated_by"] == "rules"
     assert "AI 服务暂时不可用" in body["assistant_message"]["content"]
     assert "背单词" in body["assistant_message"]["content"]
 
 
-def test_clear_messages(client, fake_llm):
-    register(client)
-    client.post("/api/chat/messages", json={"content": "你好"})
-    assert client.get("/api/chat/messages").json()
-
-    assert client.delete("/api/chat/messages").status_code == 204
-    assert client.get("/api/chat/messages").json() == []
-
-
 def test_messages_are_isolated_between_users(client, fake_llm):
     register(client, email="a@example.com")
-    client.post("/api/chat/messages", json={"content": "A 的问题"})
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "A 的问题")
     client.post("/api/auth/logout")
 
     register(client, email="b@example.com")
-    assert client.get("/api/chat/messages").json() == []
+    assert client.get("/api/chat/conversations").json() == []
+    assert (
+        client.get(
+            "/api/chat/messages", params={"conversation_id": conversation["id"]}
+        ).status_code
+        == 404
+    )
+
+
+def test_legacy_clear_endpoint_is_gone(client):
+    register(client)
+    assert client.delete("/api/chat/messages").status_code in (404, 405)
 
 
 # --------------------------------------------------------------------------- streaming
@@ -147,7 +437,8 @@ def test_messages_are_isolated_between_users(client, fake_llm):
 
 def test_stream_emits_meta_deltas_and_done(client, fake_llm):
     register(client)
-    response = client.post("/api/chat/messages/stream", json={"content": "这周先学什么？"})
+    conversation = create_conversation(client)
+    response = stream_message(client, conversation["id"], "这周先学什么？")
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["x-accel-buffering"] == "no"
@@ -162,24 +453,33 @@ def test_stream_emits_meta_deltas_and_done(client, fake_llm):
     assert done["content"] == "已收到 1 条上下文"
     assert done["generated_by"] == "llm"
 
-    history = client.get("/api/chat/messages").json()
+    history = chat_history(client, conversation["id"])
     assert [m["role"] for m in history] == ["user", "assistant"]
     assert history[1]["content"] == "已收到 1 条上下文"
 
 
 def test_stream_rejects_blank_without_saving(client, fake_llm):
     register(client)
-    assert client.post("/api/chat/messages/stream", json={"content": "   "}).status_code == 422
-    assert client.get("/api/chat/messages").json() == []
+    conversation = create_conversation(client)
+    assert stream_message(client, conversation["id"], "   ").status_code == 422
+    assert chat_history(client, conversation["id"]) == []
+
+
+def test_stream_without_conversation_is_rejected(client, fake_llm):
+    register(client)
+    response = client.post("/api/chat/messages/stream", json={"content": "你好"})
+    assert response.status_code == 422
+    assert client.get("/api/chat/conversations").json() == []
 
 
 def test_stream_falls_back_to_rules_before_any_delta(client, fake_llm):
     register(client)
     exam = create_exam(client, name="四级", days_ahead=20)
     create_task(client, exam["id"], title="背单词")
+    conversation = create_conversation(client)
     fake_llm["client"].fail = True
 
-    events = read_events(client.post("/api/chat/messages/stream", json={"content": "今天学什么？"}))
+    events = read_events(stream_message(client, conversation["id"], "今天学什么？"))
     assert [name for name, _ in events] == ["meta", "delta", "done"]
     reply = events[-1][1]["assistant_message"]
     assert reply["generated_by"] == "rules"
@@ -189,13 +489,14 @@ def test_stream_falls_back_to_rules_before_any_delta(client, fake_llm):
 
 def test_stream_midway_failure_keeps_partial_reply(client, fake_llm):
     register(client)
+    conversation = create_conversation(client)
     fake_llm["client"].fail_after = True
 
-    events = read_events(client.post("/api/chat/messages/stream", json={"content": "你好"}))
+    events = read_events(stream_message(client, conversation["id"], "你好"))
     assert [name for name, _ in events] == ["meta", "delta", "error"]
     assert "生成中断" in events[-1][1]["detail"]
 
-    history = client.get("/api/chat/messages").json()
+    history = chat_history(client, conversation["id"])
     assert [m["role"] for m in history] == ["user", "assistant"]
     assert history[1]["content"] == "已收到 "
     assert history[1]["generated_by"] == "llm"
@@ -203,11 +504,11 @@ def test_stream_midway_failure_keeps_partial_reply(client, fake_llm):
 
 def test_stream_keeps_partial_reply_when_client_disconnects(client, fake_llm):
     register(client)
-    events = drain_and_close(fake_llm, after_event="delta")
+    events, conversation_id = drain_and_close(fake_llm, after_event="delta")
 
     assert [name for name, _ in events] == ["meta", "delta"]
 
-    history = client.get("/api/chat/messages").json()
+    history = chat_history(client, conversation_id)
     assert [m["role"] for m in history] == ["user", "assistant"]
     assert history[1]["content"] == "已收到 "
     assert history[1]["generated_by"] == "llm"
@@ -215,18 +516,19 @@ def test_stream_keeps_partial_reply_when_client_disconnects(client, fake_llm):
 
 def test_stream_saves_nothing_extra_when_no_content_yet(client, fake_llm):
     register(client)
-    events = drain_and_close(fake_llm, after_event="meta")
+    events, conversation_id = drain_and_close(fake_llm, after_event="meta")
 
     assert [name for name, _ in events] == ["meta"]
 
-    history = client.get("/api/chat/messages").json()
+    history = chat_history(client, conversation_id)
     assert [m["role"] for m in history] == ["user"]
 
 
 def test_stream_replays_history_to_model(client, fake_llm):
     register(client)
-    client.post("/api/chat/messages", json={"content": "第一问"})
-    client.post("/api/chat/messages/stream", json={"content": "第二问"})
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "第一问")
+    stream_message(client, conversation["id"], "第二问")
 
     last_call = fake_llm["client"].chat_calls[-1]
     assert [item["role"] for item in last_call["history"]] == ["user", "assistant", "user"]
@@ -235,11 +537,12 @@ def test_stream_replays_history_to_model(client, fake_llm):
 
 def test_stream_messages_are_isolated_between_users(client, fake_llm):
     register(client, email="a@example.com")
-    client.post("/api/chat/messages/stream", json={"content": "A 的问题"})
+    conversation = create_conversation(client)
+    stream_message(client, conversation["id"], "A 的问题")
     client.post("/api/auth/logout")
 
     register(client, email="b@example.com")
-    assert client.get("/api/chat/messages").json() == []
+    assert client.get("/api/chat/conversations").json() == []
 
 
 # --------------------------------------------------------------------------- knowledge retrieval
@@ -256,8 +559,9 @@ def _paste(client, title: str, content: str):
 def test_reply_is_grounded_on_knowledge_hits(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法包括直接法和间接法。")
+    conversation = create_conversation(client)
 
-    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+    body = send_message(client, conversation["id"], "现金流量表怎么编制？").json()
     citations = body["assistant_message"]["citations"]
     assert citations and citations[0]["title"] == "会计讲义"
     assert citations[0]["chunk_index"] == 0
@@ -267,16 +571,18 @@ def test_reply_is_grounded_on_knowledge_hits(client, fake_llm):
 def test_reply_without_hits_cites_nothing(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法。")
+    conversation = create_conversation(client)
 
-    body = client.post("/api/chat/messages", json={"content": "量子力学怎么学？"}).json()
+    body = send_message(client, conversation["id"], "量子力学怎么学？").json()
     assert body["assistant_message"]["citations"] == []
     assert fake_llm["client"].chat_calls[-1]["references"] == ""
 
 
 def test_reply_without_documents_skips_retrieval(client, fake_llm):
     register(client)
+    conversation = create_conversation(client)
 
-    body = client.post("/api/chat/messages", json={"content": "今天学什么？"}).json()
+    body = send_message(client, conversation["id"], "今天学什么？").json()
     assert body["assistant_message"]["citations"] == []
     assert fake_llm["client"].chat_calls[-1]["references"] == ""
 
@@ -284,10 +590,10 @@ def test_reply_without_documents_skips_retrieval(client, fake_llm):
 def test_use_knowledge_false_skips_retrieval(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法。")
+    conversation = create_conversation(client)
 
-    body = client.post(
-        "/api/chat/messages",
-        json={"content": "现金流量表怎么编制？", "use_knowledge": False},
+    body = send_message(
+        client, conversation["id"], "现金流量表怎么编制？", use_knowledge=False
     ).json()
     assert body["assistant_message"]["citations"] == []
     assert fake_llm["client"].chat_calls[-1]["references"] == ""
@@ -296,12 +602,13 @@ def test_use_knowledge_false_skips_retrieval(client, fake_llm):
 def test_retrieval_failure_does_not_break_the_reply(client, fake_llm, monkeypatch):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法。")
+    conversation = create_conversation(client)
 
     def boom(*args, **kwargs):
         raise RuntimeError("索引坏了")
 
     monkeypatch.setattr(chat_router, "search", boom)
-    response = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    response = send_message(client, conversation["id"], "现金流量表怎么编制？")
     assert response.status_code == 201, response.text
     assert response.json()["assistant_message"]["citations"] == []
 
@@ -309,9 +616,10 @@ def test_retrieval_failure_does_not_break_the_reply(client, fake_llm, monkeypatc
 def test_rule_fallback_reply_cites_nothing(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法。")
+    conversation = create_conversation(client)
     fake_llm["client"].fail = True
 
-    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+    body = send_message(client, conversation["id"], "现金流量表怎么编制？").json()
     assert body["assistant_message"]["generated_by"] == "rules"
     assert body["assistant_message"]["citations"] == []
 
@@ -319,9 +627,10 @@ def test_rule_fallback_reply_cites_nothing(client, fake_llm):
 def test_citations_are_returned_in_history(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法。")
-    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "现金流量表怎么编制？")
 
-    history = client.get("/api/chat/messages").json()
+    history = chat_history(client, conversation["id"])
     assert history[1]["citations"][0]["title"] == "会计讲义"
 
 
@@ -334,6 +643,7 @@ def test_history_tolerates_legacy_null_citations():
     legacy = ChatMessage(
         id=1,
         user_id=1,
+        conversation_id=1,
         role="user",
         content="旧消息",
         generated_by="llm",
@@ -348,9 +658,10 @@ def test_history_tolerates_legacy_null_citations():
 def test_stream_reply_carries_citations(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法。")
+    conversation = create_conversation(client)
 
     events = read_events(
-        client.post("/api/chat/messages/stream", json={"content": "现金流量表怎么编制？"})
+        stream_message(client, conversation["id"], "现金流量表怎么编制？")
     )
     saved = events[-1][1]["assistant_message"]
     assert saved["citations"][0]["title"] == "会计讲义"
@@ -359,10 +670,11 @@ def test_stream_reply_carries_citations(client, fake_llm):
 def test_stream_rule_fallback_cites_nothing(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法。")
+    conversation = create_conversation(client)
     fake_llm["client"].fail = True
 
     events = read_events(
-        client.post("/api/chat/messages/stream", json={"content": "现金流量表怎么编制？"})
+        stream_message(client, conversation["id"], "现金流量表怎么编制？")
     )
     saved = events[-1][1]["assistant_message"]
     assert saved["generated_by"] == "rules"
@@ -374,9 +686,11 @@ def test_stream_partial_reply_keeps_citations(client, fake_llm):
     citations = [
         {"document_id": 1, "title": "会计讲义", "chunk_index": 0, "score": 0.5}
     ]
-    drain_and_close(fake_llm, after_event="delta", citations=citations)
+    _events, conversation_id = drain_and_close(
+        fake_llm, after_event="delta", citations=citations
+    )
 
-    history = client.get("/api/chat/messages").json()
+    history = chat_history(client, conversation_id)
     assert history[1]["content"] == "已收到 "
     assert history[1]["citations"][0]["title"] == "会计讲义"
 
@@ -384,11 +698,12 @@ def test_stream_partial_reply_keeps_citations(client, fake_llm):
 def test_citations_do_not_leak_between_users(client, fake_llm):
     register(client, email="a@example.com")
     _paste(client, "A 的讲义", "A 的现金流量表笔记")
-    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "现金流量表怎么编制？")
     client.post("/api/auth/logout")
 
     register(client, email="b@example.com")
-    assert client.get("/api/chat/messages").json() == []
+    assert client.get("/api/chat/conversations").json() == []
 
 
 # --------------------------------------------------------------------------- parent-child injection
@@ -413,8 +728,9 @@ def test_parent_section_is_injected_once_per_section(client, fake_llm):
     register(client)
     body = "## 一章\n\n" + ("现金流量表" * 60) + "\n\n" + ("现金流量表的编制" * 40)
     _paste_mode(client, "讲义", body, chunk_mode="parent-child", chunk_preset="fine")
+    conversation = create_conversation(client)
 
-    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    send_message(client, conversation["id"], "现金流量表怎么编制？")
 
     references = fake_llm["client"].chat_calls[-1]["references"]
     assert references.count("【讲义 › 一章】") == 1
@@ -423,8 +739,9 @@ def test_parent_section_is_injected_once_per_section(client, fake_llm):
 def test_only_three_parent_sections_are_injected(client, fake_llm):
     register(client)
     _paste_mode(client, "讲义", _four_sections(), chunk_mode="parent-child")
+    conversation = create_conversation(client)
 
-    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+    body = send_message(client, conversation["id"], "现金流量表怎么编制？").json()
 
     citations = body["assistant_message"]["citations"]
     assert len(citations) == 3
@@ -434,8 +751,9 @@ def test_only_three_parent_sections_are_injected(client, fake_llm):
 def test_parent_citations_carry_the_section(client, fake_llm):
     register(client)
     _paste_mode(client, "讲义", _four_sections(), chunk_mode="parent-child")
+    conversation = create_conversation(client)
 
-    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+    body = send_message(client, conversation["id"], "现金流量表怎么编制？").json()
 
     citation = body["assistant_message"]["citations"][0]
     assert citation["title"] == "讲义"
@@ -448,8 +766,9 @@ def test_long_parent_section_is_truncated_and_marked(client, fake_llm):
     register(client)
     body = "## 长章\n\n" + ("现金流量表的编制方法" * 200)
     _paste_mode(client, "讲义", body, chunk_mode="parent-child", chunk_preset="coarse")
+    conversation = create_conversation(client)
 
-    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    send_message(client, conversation["id"], "现金流量表怎么编制？")
 
     references = fake_llm["client"].chat_calls[-1]["references"]
     assert "内容已截断" in references
@@ -458,8 +777,9 @@ def test_long_parent_section_is_truncated_and_marked(client, fake_llm):
 def test_auto_mode_still_injects_individual_chunks(client, fake_llm):
     register(client)
     _paste(client, "会计讲义", "现金流量表的编制方法包括直接法和间接法。")
+    conversation = create_conversation(client)
 
-    body = client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"}).json()
+    body = send_message(client, conversation["id"], "现金流量表怎么编制？").json()
 
     citation = body["assistant_message"]["citations"][0]
     assert citation["chunk_index"] == 0
@@ -473,8 +793,9 @@ def test_parent_injection_respects_the_total_budget(client, fake_llm):
         f"## 第 {index} 章\n\n" + ("现金流量表的编制方法" * 90) for index in range(1, 5)
     )
     _paste_mode(client, "讲义", body, chunk_mode="parent-child", chunk_preset="coarse")
+    conversation = create_conversation(client)
 
-    client.post("/api/chat/messages", json={"content": "现金流量表怎么编制？"})
+    send_message(client, conversation["id"], "现金流量表怎么编制？")
 
     references = fake_llm["client"].chat_calls[-1]["references"]
     assert len(references) <= 3000 + 200
@@ -483,15 +804,38 @@ def test_parent_injection_respects_the_total_budget(client, fake_llm):
 def test_stream_and_blocking_paths_cite_the_same_way(client, fake_llm):
     register(client)
     _paste_mode(client, "讲义", _four_sections(), chunk_mode="parent-child")
+    conversation = create_conversation(client)
 
-    blocking = client.post(
-        "/api/chat/messages", json={"content": "现金流量表怎么编制？"}
-    ).json()
+    blocking = send_message(client, conversation["id"], "现金流量表怎么编制？").json()
     events = read_events(
-        client.post(
-            "/api/chat/messages/stream", json={"content": "现金流量表怎么编制？"}
-        )
+        stream_message(client, conversation["id"], "现金流量表怎么编制？")
     )
 
     streamed = events[-1][1]["assistant_message"]["citations"]
     assert streamed == blocking["assistant_message"]["citations"]
+
+
+# --------------------------------------------------------------------------- account deletion
+
+
+def test_account_deletion_removes_conversations_and_messages(client, fake_llm):
+    """Deleting the account must not leave chat rows behind.
+
+    ``delete_account`` relies on ``ON DELETE CASCADE``; an upgraded database
+    has no foreign key on ``conversation_id``, so this guards the path where
+    messages can only be reached through ``user_id``.
+    """
+    register(client)
+    conversation = create_conversation(client)
+    send_message(client, conversation["id"], "你好")
+
+    response = client.request(
+        "DELETE", "/api/auth/me", json={"password": "Password123"}
+    )
+    assert response.status_code == 200, response.text
+
+    with SessionLocal() as db:
+        conversations = db.scalar(select(func.count()).select_from(ChatConversation))
+        messages = db.scalar(select(func.count()).select_from(ChatMessage))
+    assert conversations == 0
+    assert messages == 0

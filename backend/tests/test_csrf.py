@@ -124,3 +124,27 @@ def test_cors_preflight_is_not_blocked(client):
     )
     assert response.status_code == 200
     assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+
+def test_cross_site_conversation_create_is_rejected(client):
+    """Bodyless POST: a plain <form> can trigger it, so Origin must be checked."""
+    register(client)
+
+    response = client.post(
+        "/api/chat/conversations", headers={"Origin": "https://evil.example"}
+    )
+    assert response.status_code == 403
+    assert client.get("/api/chat/conversations").json() == []
+
+
+def test_cross_site_conversation_delete_is_rejected(client):
+    register(client)
+    conversation = client.post("/api/chat/conversations").json()
+
+    response = client.delete(
+        f"/api/chat/conversations/{conversation['id']}",
+        headers={"Origin": "https://evil.example"},
+    )
+    assert response.status_code == 403
+    listed = client.get("/api/chat/conversations").json()
+    assert [item["id"] for item in listed] == [conversation["id"]]

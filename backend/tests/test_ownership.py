@@ -144,3 +144,26 @@ def test_delete_chapter_still_removes_own_tasks(client):
     assert client.delete(f"/api/chapters/{chapter['id']}?confirm=true").status_code == 204
     plan = client.get(f"/api/exams/{exam['id']}/plan").json()
     assert task["id"] not in {t["id"] for t in plan["tasks"]}
+
+
+def test_history_of_another_users_conversation_is_404(client):
+    register(client, "a@example.com")
+    conversation = client.post("/api/chat/conversations").json()
+    client.post("/api/auth/logout")
+
+    register(client, "b@example.com")
+    response = client.get(
+        "/api/chat/messages", params={"conversation_id": conversation["id"]}
+    )
+    assert response.status_code == 404
+
+
+def test_delete_of_another_users_conversation_is_404(client):
+    register(client, "a@example.com")
+    conversation = client.post("/api/chat/conversations").json()
+    client.post("/api/auth/logout")
+
+    register(client, "b@example.com")
+    assert (
+        client.delete(f"/api/chat/conversations/{conversation['id']}").status_code == 404
+    )
