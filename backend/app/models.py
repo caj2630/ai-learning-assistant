@@ -153,6 +153,67 @@ class Recommendation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class DailyContent(Base):
+    """Platform-level daily practice content, shared across all users."""
+
+    __tablename__ = "daily_contents"
+    __table_args__ = (
+        UniqueConstraint("track", "for_date", name="uq_daily_contents_track_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Content line: "python" today; reserves room for e.g. an English track.
+    track: Mapped[str] = mapped_column(String(20), default="python")
+    for_date: Mapped[date] = mapped_column(Date, index=True)
+    slug: Mapped[str] = mapped_column(String(120))
+    title: Mapped[str] = mapped_column(String(200))
+    # Readable plain-text body (Markdown already normalised).
+    body: Mapped[str] = mapped_column(Text)
+    # Source metadata snapshot (blurb, topics, authors, ...).
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    source_name: Mapped[str] = mapped_column(String(100))
+    source_url: Mapped[str] = mapped_column(String(500))
+    license: Mapped[str] = mapped_column(String(40))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DailyPractice(Base):
+    """Per-user, per-goal daily exercise, generated once and cached."""
+
+    __tablename__ = "daily_practices"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "for_date", "exam_id", name="uq_daily_practices_user_date_exam"
+        ),
+        Index("ix_daily_practices_user_date", "user_id", "for_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    exam_id: Mapped[int] = mapped_column(
+        ForeignKey("exams.id", ondelete="CASCADE"), index=True
+    )
+    for_date: Mapped[date] = mapped_column(Date, index=True)
+    subject_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("subjects.id", ondelete="SET NULL"), nullable=True
+    )
+    subject_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    title: Mapped[str] = mapped_column(String(200))
+    # Question prompt (plain text).
+    body: Mapped[str] = mapped_column(Text)
+    answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    explanation: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # "source" | "llm"
+    generated_by: Mapped[str] = mapped_column(String(20), default="llm")
+    source_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    source_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    license: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
     __table_args__ = (Index("ix_chat_messages_user_id_id", "user_id", "id"),)

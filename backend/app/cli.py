@@ -1,8 +1,10 @@
-"""Small command-line entrypoints: init-db, nightly and kb-reindex."""
+"""Small command-line entrypoints: init-db, nightly, fetch-daily and kb-reindex."""
 
 import argparse
+from datetime import date
 
 from .db import SessionLocal, create_all, engine
+from .jobs.daily_practice import run_daily_practice
 from .jobs.nightly import run_nightly
 from .services.knowledge import ensure_schema, rebuild_index
 
@@ -14,6 +16,15 @@ def main() -> None:
     nightly = sub.add_parser("nightly", help="Pre-generate daily recommendations")
     nightly.add_argument("--no-llm", action="store_true", help="Use rules only")
     sub.add_parser("kb-reindex", help="Rebuild the knowledge base search index")
+    fetch_daily = sub.add_parser(
+        "fetch-daily", help="Pre-generate daily practice for users' learning goals"
+    )
+    fetch_daily.add_argument(
+        "--date",
+        type=date.fromisoformat,
+        default=None,
+        help="日期 YYYY-MM-DD（默认今天，Asia/Shanghai）",
+    )
 
     args = parser.parse_args()
     if args.command == "init-db":
@@ -30,6 +41,9 @@ def main() -> None:
         with SessionLocal() as db:
             count = rebuild_index(db)
         print(f"reindexed {count} chunks")
+    elif args.command == "fetch-daily":
+        count = run_daily_practice(target_date=args.date)
+        print(f"daily practices ready: {count}")
 
 
 if __name__ == "__main__":  # pragma: no cover

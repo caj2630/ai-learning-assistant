@@ -17,7 +17,13 @@ from app.db import Base, engine  # noqa: E402
 from app.emailer import EmailSender, get_email_sender  # noqa: E402
 from app.limiter import limiter  # noqa: E402
 from app.main import app  # noqa: E402
-from app.schemas import DraftChapter, DraftSubject, DraftTask, PlanDraft  # noqa: E402
+from app.schemas import (  # noqa: E402
+    DraftChapter,
+    DraftSubject,
+    DraftTask,
+    PlanDraft,
+    PracticeDraft,
+)
 from app.services.knowledge import FTS_TABLE, ensure_schema, fts_enabled  # noqa: E402
 from app.services.llm import LLMError, get_llm_client  # noqa: E402
 
@@ -36,6 +42,13 @@ class FakeLLM:
         self.fail_after = False
         self.gate = None
         self.chat_calls: list[dict] = []
+        self.practice_calls: list[dict] = []
+        self.practice = PracticeDraft(
+            title="今日练习题",
+            body="请完成今天的练习内容。",
+            answer="参考答案",
+            explanation="解析说明",
+        )
         self.plan = PlanDraft(
             subjects=[DraftSubject(name="数学", chapters=[DraftChapter(name="第一章")])],
             tasks=[
@@ -54,6 +67,12 @@ class FakeLLM:
         if self.fail:
             raise LLMError("模拟失败")
         return self.plan
+
+    def generate_practice(self, context: dict, references: str = "") -> PracticeDraft:
+        if self.fail:
+            raise LLMError("模拟失败")
+        self.practice_calls.append({"context": context, "references": references})
+        return self.practice
 
     def generate_reasons(self, tasks: list[dict]) -> dict[int, str]:
         if self.fail:
@@ -89,6 +108,9 @@ class FakeLLM:
 
 class BoomLLM(FakeLLM):
     def generate_plan(self, exam_context: dict) -> PlanDraft:
+        raise LLMError("模拟失败")
+
+    def generate_practice(self, context: dict, references: str = "") -> PracticeDraft:
         raise LLMError("模拟失败")
 
     def generate_reasons(self, tasks: list[dict]) -> dict[int, str]:

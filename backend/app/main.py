@@ -16,10 +16,11 @@ from sqlalchemy import text
 from .config import get_settings
 from .csrf import OriginCheckMiddleware
 from .db import create_all, engine
+from .jobs.daily_practice import run_daily_practice
 from .jobs.nightly import run_nightly, seconds_until_next_run
 from .jobs.reminders import run_reminders
 from .limiter import limiter
-from .routers import auth, chat, dashboard, exams, knowledge, logs, recommendations
+from .routers import auth, chat, daily, dashboard, exams, knowledge, logs, recommendations
 from .routers import settings as settings_router
 from .services.knowledge import ensure_schema
 
@@ -57,6 +58,16 @@ async def _reminder_loop() -> None:
             logger.exception("reminder job failed")
 
 
+async def _daily_practice_loop() -> None:
+    logger = logging.getLogger("app.daily_practice")
+    while True:
+        await asyncio.sleep(seconds_until_next_run(settings.daily_practice_at_utc))
+        try:
+            await asyncio.to_thread(run_daily_practice)
+        except Exception:
+            logger.exception("daily practice job failed")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     create_all()
@@ -65,6 +76,7 @@ async def lifespan(_app: FastAPI):
     if settings.enable_scheduler:
         tasks.append(asyncio.create_task(_nightly_loop()))
         tasks.append(asyncio.create_task(_reminder_loop()))
+        tasks.append(asyncio.create_task(_daily_practice_loop()))
     try:
         yield
     finally:
@@ -136,6 +148,7 @@ app.include_router(recommendations.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
 app.include_router(chat.router, prefix="/api")
 app.include_router(knowledge.router, prefix="/api")
+app.include_router(daily.router, prefix="/api")
 app.include_router(settings_router.router, prefix="/api")
 
 

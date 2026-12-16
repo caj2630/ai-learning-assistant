@@ -7,7 +7,7 @@ import httpx
 from pydantic import ValidationError
 
 from ..config import Settings, get_settings
-from ..schemas import PlanDraft
+from ..schemas import PlanDraft, PracticeDraft
 
 PLAN_SYSTEM_PROMPT = """你是一名资深考试教练。根据考生的考试信息，拆解出科目、章节与分阶段学习任务。
 只输出 JSON，不要输出多余文字。JSON 结构如下：
@@ -22,6 +22,17 @@ PLAN_SYSTEM_PROMPT = """你是一名资深考试教练。根据考生的考试�
 
 REASON_SYSTEM_PROMPT = """你是一名考试教练助手。给定今天日期与若干待办任务，为每个任务写一句不超过 40 字的中文推荐理由。
 只输出 JSON：{"reasons": [{"task_id": 数字, "reason": "理由"}]}"""
+
+PRACTICE_SYSTEM_PROMPT = """你是一名备考学习教练。根据考生的学习目标与进度，为其出一道今日练习题。
+只输出 JSON，不要输出多余文字。JSON 结构如下：
+{"title": "练习标题", "body": "题干（可含选项或要求）", "answer": "参考答案",
+ "explanation": "解析", "subject_name": "所属科目名或 null"}
+要求：
+- 题目必须围绕该学习目标，结合其科目/章节与剩余备考时间，难度适中，一道题即可。
+- 若提供了参考资料，必须优先依据参考资料出题，不要编造资料之外的事实。
+- 题干与解析使用简体中文；语言类目标可按考试要求使用英文题干。
+- answer 与 explanation 必须完整；explanation 说明解题思路与依据。
+- subject_name 尽量取自给定的科目列表，无法对应时填 null。"""
 
 CHAT_SYSTEM_PROMPT = """你是一名备考学习助手，服务对象是正在准备考试的学生。
 你会收到该学生的考试信息与学习进度数据（JSON），请基于这些数据回答问题。
@@ -171,6 +182,20 @@ class LLMClient:
             return PlanDraft.model_validate(raw)
         except ValidationError as exc:
             raise LLMError(f"计划结构不合法：{exc}") from exc
+
+    def generate_practice(self, context: dict, references: str = "") -> PracticeDraft:
+        user = json.dumps(context, ensure_ascii=False)
+        if references:
+            user += "\n\n" + references
+        raw = self._chat_json(
+            self.settings.llm_practice_model,
+            PRACTICE_SYSTEM_PROMPT,
+            user,
+        )
+        try:
+            return PracticeDraft.model_validate(raw)
+        except ValidationError as exc:
+            raise LLMError(f"练习结构不合法：{exc}") from exc
 
     def generate_reasons(self, tasks: list[dict]) -> dict[int, str]:
         raw = self._chat_json(

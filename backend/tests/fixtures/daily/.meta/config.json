@@ -1,0 +1,5 @@
+{
+  "authors": ["Some Author"],
+  "blurb": "Create a sentence about sharing cookies.",
+  "topics": ["strings", "conditionals"]
+}

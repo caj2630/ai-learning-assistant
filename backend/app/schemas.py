@@ -460,6 +460,52 @@ class KnowledgeSearchOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Daily practice
+# ---------------------------------------------------------------------------
+class PracticeDraft(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(min_length=1, max_length=2000)
+    explanation: str = Field(min_length=1, max_length=4000)
+    subject_name: str | None = Field(default=None, max_length=200)
+
+    @field_validator("title", "body", "answer", "explanation")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("内容不能为空")
+        return stripped
+
+
+class DailyPracticeOut(BaseModel):
+    title: str
+    body: str
+    answer: str | None = None
+    explanation: str | None = None
+    subject_id: int | None = None
+    subject_name: str | None = None
+    generated_by: str
+    source_name: str | None = None
+    source_url: str | None = None
+    license: str | None = None
+    references: list[CitationOut] = []
+
+
+class DailyGoalOut(BaseModel):
+    exam_id: int
+    goal_name: str
+    exam_date: date
+    days_left: int
+    practice: DailyPracticeOut | None = None
+
+
+class DailyPracticeListOut(BaseModel):
+    date: date
+    goals: list[DailyGoalOut] = []
+
+
+# ---------------------------------------------------------------------------
 # Settings
 # ---------------------------------------------------------------------------
 class SettingsOut(BaseModel):

@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     llm_plan_model: str = "deepseek-chat"
     llm_reco_model: str = "deepseek-chat"
     llm_chat_model: str = "deepseek-chat"
+    llm_practice_model: str = "deepseek-chat"
     llm_timeout_seconds: float = 30.0
     # How many previous messages are replayed to the model as conversation context.
     chat_history_limit: int = 20
@@ -74,6 +75,15 @@ class Settings(BaseSettings):
     nightly_at_utc: str = "16:10"
     # How often the reminder job checks for users whose reminder time has passed.
     reminder_poll_seconds: int = 300
+
+    # Daily Python practice: source repository, optional GitHub token for rate
+    # limits, and the UTC time the daily fetch job runs (00:05 Asia/Shanghai).
+    daily_practice_repo: str = "exercism/python"
+    github_token: str = ""
+    daily_practice_timeout_seconds: float = 10.0
+    daily_practice_at_utc: str = "16:05"
+    # Maximum number of active learning goals (exams) covered per user per day.
+    daily_practice_max_goals: int = 3
 
     sentry_dsn: str = ""
 
