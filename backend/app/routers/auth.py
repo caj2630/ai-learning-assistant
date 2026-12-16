@@ -22,6 +22,7 @@ from ..schemas import (
     UserOut,
 )
 from ..security import generate_token, hash_password, hash_token, verify_password
+from ..services.knowledge import unindex_user_documents
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 settings = get_settings()
@@ -235,6 +236,8 @@ def delete_account(
             status_code=status.HTTP_400_BAD_REQUEST, detail="密码不正确"
         )
     # ON DELETE CASCADE removes sessions, exams, plans, logs, chat and settings.
+    # The FTS5 index has no foreign key, so its rows are dropped explicitly first.
+    unindex_user_documents(db, user.id)
     db.delete(user)
     db.commit()
     response.delete_cookie(settings.session_cookie_name, path="/")

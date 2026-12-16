@@ -502,6 +502,23 @@ def _unindex_document(db: OrmSession, document_id: int) -> None:
     )
 
 
+def unindex_user_documents(db: OrmSession, user_id: int) -> None:
+    """Drop a user's FTS rows before the account cascade deletes their chunks.
+
+    The FTS5 virtual table has no foreign key, so without this the rows outlive
+    the deleted chunks and later chunk ids (reused by SQLite) collide on insert.
+    """
+    if not fts_enabled():
+        return
+    db.execute(
+        text(
+            f"DELETE FROM {FTS_TABLE} WHERE document_id IN "
+            "(SELECT id FROM knowledge_documents WHERE user_id = :user_id)"
+        ),
+        {"user_id": user_id},
+    )
+
+
 def _unindex_chunk(db: OrmSession, chunk_id: int) -> None:
     """Drop one chunk's index row, leaving its siblings untouched."""
     if not fts_enabled():

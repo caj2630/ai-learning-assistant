@@ -4,13 +4,16 @@ import io
 
 import pytest
 from docx import Document
+from sqlalchemy import text
 
 from app.config import Settings
+from app.db import SessionLocal
 from app.routers import knowledge as knowledge_router
 from app.services import knowledge
 from app.services.knowledge import (
     CHUNK_MAX,
     CHUNK_OVERLAP,
+    FTS_TABLE,
     KnowledgeError,
     chunk_text,
     extract_text,
@@ -589,3 +592,19 @@ def test_rechunk_requires_auth(client):
         ).status_code
         == 401
     )
+
+
+def test_delete_account_removes_knowledge_fts_rows(client):
+    register(client)
+    assert paste(client, "讲义", "英语四级阅读主旨题解题技巧").status_code == 201
+    with SessionLocal() as db:
+        before = db.execute(text(f"SELECT count(*) FROM {FTS_TABLE}")).scalar()
+    assert before and before > 0
+
+    response = client.request(
+        "DELETE", "/api/auth/me", json={"password": "Password123"}
+    )
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        after = db.execute(text(f"SELECT count(*) FROM {FTS_TABLE}")).scalar()
+    assert after == 0
