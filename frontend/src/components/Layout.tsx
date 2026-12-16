@@ -10,6 +10,7 @@ const mobileLinks = [
   { to: '/recommendations', label: '推荐' },
   { to: '/chat', label: '对话' },
   { to: '/knowledge', label: '知识库' },
+  { to: '/practice', label: '每日一练' },
   { to: '/settings', label: '设置' },
 ]
 

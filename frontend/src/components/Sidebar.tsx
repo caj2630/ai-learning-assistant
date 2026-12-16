@@ -19,6 +19,7 @@ const links: NavItem[] = [
   { to: '/recommendations', label: '今日推荐', icon: '✦' },
   { to: '/chat', label: 'AI 对话', icon: '💬' },
   { to: '/knowledge', label: '知识库', icon: '📚' },
+  { to: '/practice', label: '每日一练', icon: '🐍' },
   { to: '/settings', label: '设置', icon: '⚙' },
 ]
 

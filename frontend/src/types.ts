@@ -208,6 +208,33 @@ export interface KnowledgeSearchResult {
   hits: KnowledgeSearchHit[]
 }
 
+export interface DailyPractice {
+  title: string
+  body: string
+  answer: string | null
+  explanation: string | null
+  subject_id: number | null
+  subject_name: string | null
+  generated_by: 'source' | 'llm'
+  source_name: string | null
+  source_url: string | null
+  license: string | null
+  references: Citation[]
+}
+
+export interface DailyGoal {
+  exam_id: number
+  goal_name: string
+  exam_date: string
+  days_left: number
+  practice: DailyPractice | null
+}
+
+export interface DailyPracticeList {
+  date: string
+  goals: DailyGoal[]
+}
+
 export interface Settings {
   email: string
   timezone: string

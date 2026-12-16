@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { ProtectedRoute } from './components/ProtectedRoute'
 import { ChatPage } from './pages/ChatPage'
+import { DailyPracticePage } from './pages/DailyPracticePage'
 import { DashboardPage } from './pages/DashboardPage'
 import { ForgotPage } from './pages/ForgotPage'
 import { KnowledgePage } from './pages/KnowledgePage'
@@ -34,6 +35,7 @@ export default function App() {
         <Route path="/log" element={<LogPage />} />
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/knowledge" element={<KnowledgePage />} />
+        <Route path="/practice" element={<DailyPracticePage />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Route>
 

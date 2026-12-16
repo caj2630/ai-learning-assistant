@@ -1,3 +1,5 @@
+import type { DailyPracticeList } from './types'
+
 const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ??
   'http://localhost:8000'
@@ -91,6 +93,11 @@ export async function apiUpload<T>(path: string, formData: FormData): Promise<T>
     throw new ApiError(response.status, errorDetail(data, response.status))
   }
   return data as T
+}
+
+/** 按学习目标分组的今日每日一练；缺失目标会在请求时由后端补生成。 */
+export function fetchDailyPractice(): Promise<DailyPracticeList> {
+  return api<DailyPracticeList>('/api/daily/practice')
 }
 
 export interface SseEvent {
