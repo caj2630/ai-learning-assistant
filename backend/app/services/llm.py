@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import httpx
 from pydantic import ValidationError
@@ -53,9 +54,53 @@ class LLMError(RuntimeError):
     """Raised when the model is unavailable or returns unusable output."""
 
 
+@dataclass(frozen=True)
+class TokenUsage:
+    """What the provider billed for one call; ``None`` where it reported nothing."""
+
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+
+    def is_empty(self) -> bool:
+        return (
+            self.prompt_tokens is None
+            and self.completion_tokens is None
+            and self.total_tokens is None
+        )
+
+
+def _parse_usage(raw: object) -> TokenUsage | None:
+    """Read an OpenAI-shaped ``usage`` object; anything else means "unknown"."""
+    if not isinstance(raw, dict):
+        return None
+
+    def count(key: str) -> int | None:
+        value = raw.get(key)
+        # bool is an int subclass; a flag here would be a provider bug, not a count.
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return None
+        return value
+
+    usage = TokenUsage(
+        prompt_tokens=count("prompt_tokens"),
+        completion_tokens=count("completion_tokens"),
+        total_tokens=count("total_tokens"),
+    )
+    return None if usage.is_empty() else usage
+
+
+class _StreamOptionsRejected(Exception):
+    """The endpoint refused ``stream_options``; the caller retries without it."""
+
+
 class LLMClient:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
+        # Usage of the most recent call. Reset at the start of every call, so a
+        # provider that reports nothing leaves it ``None`` instead of stale.
+        # One client instance serves one request, so this is not shared state.
+        self.last_usage: TokenUsage | None = None
 
     def _post(self, model: str, messages: list[dict], json_mode: bool) -> str:
         if not self.settings.llm_api_key:
@@ -68,6 +113,7 @@ class LLMClient:
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        self.last_usage = None
         try:
             response = httpx.post(
                 url,
@@ -79,7 +125,9 @@ class LLMClient:
                 timeout=self.settings.llm_timeout_seconds,
             )
             response.raise_for_status()
-            return response.json()["choices"][0]["message"]["content"]
+            data = response.json()
+            self.last_usage = _parse_usage(data.get("usage"))
+            return data["choices"][0]["message"]["content"]
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
             raise LLMError(f"LLM 调用失败：{exc}") from exc
 
@@ -131,7 +179,8 @@ class LLMClient:
         """Yield the reply incrementally as the model produces it.
 
         Raises ``LLMError`` before yielding anything when the model is not
-        configured, so callers can still fall back cleanly.
+        configured, so callers can still fall back cleanly. Token usage, when
+        the provider reports it, ends up in ``last_usage``.
         """
         if not self.settings.llm_api_key:
             raise LLMError("未配置 LLM API Key")
@@ -141,36 +190,65 @@ class LLMClient:
             "messages": self._chat_messages(history, context, references),
             "temperature": 0.4,
             "stream": True,
+            # Usage is only sent when asked for; without it the stream carries
+            # no token counts at all.
+            "stream_options": {"include_usage": True},
         }
+        self.last_usage = None
         try:
-            with httpx.Client(timeout=self.settings.llm_timeout_seconds) as client:
-                with client.stream(
-                    "POST",
-                    url,
-                    headers={
-                        "Authorization": f"Bearer {self.settings.llm_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                ) as response:
-                    response.raise_for_status()
-                    for line in response.iter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        chunk = line[len("data:") :].strip()
-                        if not chunk:
-                            continue
-                        if chunk == "[DONE]":
-                            return
-                        try:
-                            delta = json.loads(chunk)["choices"][0]["delta"]
-                        except (ValueError, KeyError, IndexError):
-                            continue
-                        text = delta.get("content")
-                        if text:
-                            yield text
+            try:
+                yield from self._stream_once(url, payload)
+            except _StreamOptionsRejected:
+                # Some OpenAI-compatible endpoints reject the field outright.
+                # Nothing was yielded yet, so a plain retry is safe — the reply
+                # is still streamed, only without usage.
+                payload.pop("stream_options", None)
+                yield from self._stream_once(url, payload)
         except httpx.HTTPError as exc:
             raise LLMError(f"LLM 调用失败：{exc}") from exc
+
+    def _stream_once(self, url: str, payload: dict) -> Iterator[str]:
+        with httpx.Client(timeout=self.settings.llm_timeout_seconds) as client:
+            with client.stream(
+                "POST",
+                url,
+                headers={
+                    "Authorization": f"Bearer {self.settings.llm_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            ) as response:
+                if response.status_code in (400, 422) and "stream_options" in payload:
+                    # Refused before a single chunk arrived: retrying without the
+                    # field cannot duplicate output.
+                    raise _StreamOptionsRejected()
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    chunk = line[len("data:") :].strip()
+                    if not chunk:
+                        continue
+                    if chunk == "[DONE]":
+                        return
+                    try:
+                        data = json.loads(chunk)
+                    except ValueError:
+                        continue
+                    if not isinstance(data, dict):
+                        continue
+                    # The usage chunk carries no choices, so read it before the
+                    # delta lookup below skips the line.
+                    usage = _parse_usage(data.get("usage"))
+                    if usage is not None:
+                        self.last_usage = usage
+                    try:
+                        delta = data["choices"][0]["delta"]
+                    except (KeyError, IndexError, TypeError):
+                        continue
+                    text = delta.get("content")
+                    if text:
+                        yield text
 
     def generate_plan(self, exam_context: dict) -> PlanDraft:
         raw = self._chat_json(

@@ -166,6 +166,7 @@ curl -b cookies.txt -X POST http://localhost:8000/api/knowledge/documents/3/rech
   由服务层在同一事务里写入与删除。
 - 启动时 `ensure_schema()` 幂等执行：建虚拟表、补 `chat_messages.citations` 列、
   给 `chat_messages` 补 `conversation_id` 列并丢弃无会话归属的旧消息、
+  给 `chat_messages` 补 `prompt_tokens` / `completion_tokens` / `total_tokens` 三列（旧行保持 NULL）、
   给 `knowledge_documents` 补 `chunk_mode` / `chunk_preset` / `revision` / `has_manual_edits`、
   给 `knowledge_chunks` 补 `section_index` / `section_heading`、探测 FTS5 能力。
   既有文档升级后默认 `auto`、修订号为 1，不会被重新分段。

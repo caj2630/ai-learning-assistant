@@ -25,7 +25,7 @@ from app.schemas import (  # noqa: E402
     PracticeDraft,
 )
 from app.services.knowledge import FTS_TABLE, ensure_schema, fts_enabled  # noqa: E402
-from app.services.llm import LLMError, get_llm_client  # noqa: E402
+from app.services.llm import LLMError, TokenUsage, get_llm_client  # noqa: E402
 
 
 class RecordingEmailSender(EmailSender):
@@ -41,6 +41,12 @@ class FakeLLM:
         self.fail = False
         self.fail_after = False
         self.gate = None
+        # What the fake provider reports for the next call; set to None to
+        # imitate a provider that sends no usage at all.
+        self.usage = TokenUsage(
+            prompt_tokens=120, completion_tokens=45, total_tokens=165
+        )
+        self.last_usage: TokenUsage | None = None
         self.chat_calls: list[dict] = []
         self.practice_calls: list[dict] = []
         self.practice = PracticeDraft(
@@ -85,6 +91,7 @@ class FakeLLM:
         self.chat_calls.append(
             {"history": history, "context": context, "references": references}
         )
+        self.last_usage = self.usage
         return f"已收到 {len(history)} 条上下文"
 
     def chat_stream(self, history: list[dict], context: dict, references: str = ""):
@@ -98,12 +105,15 @@ class FakeLLM:
         self.chat_calls.append(
             {"history": history, "context": context, "references": references}
         )
+        self.last_usage = None
         yield "已收到 "
         if self.fail_after:
             raise LLMError("模拟流中断")
         if self.gate is not None:
             self.gate.wait(timeout=5)
         yield f"{len(history)} 条上下文"
+        # Usage arrives with the last chunk, exactly like a real stream.
+        self.last_usage = self.usage
 
 
 class BoomLLM(FakeLLM):

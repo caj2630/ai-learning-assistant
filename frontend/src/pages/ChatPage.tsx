@@ -5,6 +5,11 @@ import { api, streamSse, ApiError } from '../api'
 import type { ChatConversation, ChatMessage, ChatReply } from '../types'
 import { Button, Card, ErrorText, Loading } from '../components/ui'
 import { CitationList } from '../components/CitationList'
+import {
+  formatCount,
+  formatFullTimestamp,
+  formatMessageTime,
+} from '../lib/datetime'
 
 const QUICK_PROMPTS = [
   '这周该优先复习哪一科？',
@@ -12,6 +17,23 @@ const QUICK_PROMPTS = [
   '我有哪些任务已经逾期了？',
   '哪部分内容我掌握得最差？',
 ]
+
+/**
+ * Token usage of a reply, or null when the provider reported none — a
+ * rule-based fallback and an interrupted stream both land here, and showing
+ * "0 tokens" for them would be a lie.
+ */
+function tokenUsage(message: ChatMessage): { label: string; detail: string } | null {
+  const { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total } =
+    message
+  if (prompt === null && completion === null && total === null) return null
+
+  const sum = total ?? (prompt ?? 0) + (completion ?? 0)
+  const parts: string[] = []
+  if (prompt !== null) parts.push(`输入 ${formatCount(prompt)}`)
+  if (completion !== null) parts.push(`输出 ${formatCount(completion)}`)
+  return { label: `${formatCount(sum)} tokens`, detail: parts.join(' · ') }
+}
 
 function MessageBubble({
   message,
@@ -21,6 +43,9 @@ function MessageBubble({
   streaming?: boolean
 }) {
   const isUser = message.role === 'user'
+  const usage = streaming ? null : tokenUsage(message)
+  const time = formatMessageTime(message.created_at)
+
   return (
     <div className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
       <div className="max-w-[85%]">
@@ -45,6 +70,25 @@ function MessageBubble({
           )}
         </div>
         {!isUser && !streaming && <CitationList citations={message.citations} />}
+        {!streaming && (time || usage) && (
+          <p
+            className={`mt-1 flex items-center gap-1.5 px-1 text-[11px] tabular-nums text-slate-400 ${
+              isUser ? 'justify-end' : 'justify-start'
+            }`}
+          >
+            {time && (
+              <time dateTime={message.created_at} title={formatFullTimestamp(message.created_at)}>
+                {time}
+              </time>
+            )}
+            {time && usage && (
+              <span aria-hidden className="text-slate-300">
+                ·
+              </span>
+            )}
+            {usage && <span title={usage.detail}>{usage.label}</span>}
+          </p>
+        )}
       </div>
     </div>
   )
@@ -199,6 +243,9 @@ export function ChatPage() {
         content: text,
         generated_by: 'llm',
         citations: [],
+        prompt_tokens: null,
+        completion_tokens: null,
+        total_tokens: null,
         created_at: new Date().toISOString(),
       }
       pendingUserRef.current = optimisticUser
@@ -211,6 +258,9 @@ export function ChatPage() {
           content: '',
           generated_by: 'llm',
           citations: [],
+          prompt_tokens: null,
+          completion_tokens: null,
+          total_tokens: null,
           created_at: new Date().toISOString(),
         },
       })

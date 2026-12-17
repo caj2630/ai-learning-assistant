@@ -1059,3 +1059,67 @@ def test_account_deletion_removes_conversations_and_messages(client, fake_llm):
         messages = db.scalar(select(func.count()).select_from(ChatMessage))
     assert conversations == 0
     assert messages == 0
+
+
+# --------------------------------------------------------------------------- token usage
+
+
+def test_reply_records_token_usage(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+
+    body = send_message(client, conversation["id"], "这周先学什么？").json()
+    assistant = body["assistant_message"]
+    assert assistant["prompt_tokens"] == 120
+    assert assistant["completion_tokens"] == 45
+    assert assistant["total_tokens"] == 165
+    # The question itself was not billed by the provider.
+    assert body["user_message"]["total_tokens"] is None
+
+    # Usage survives a reload: it is stored, not just echoed back.
+    history = chat_history(client, conversation["id"])
+    assert history[1]["total_tokens"] == 165
+
+
+def test_stream_done_event_carries_token_usage(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+
+    events = read_events(stream_message(client, conversation["id"], "你好"))
+    done = events[-1][1]["assistant_message"]
+    assert done["total_tokens"] == 165
+    assert chat_history(client, conversation["id"])[1]["prompt_tokens"] == 120
+
+
+def test_usage_is_null_when_the_provider_reports_none(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+    fake_llm["client"].usage = None
+
+    assistant = send_message(client, conversation["id"], "你好").json()["assistant_message"]
+    assert assistant["prompt_tokens"] is None
+    assert assistant["completion_tokens"] is None
+    assert assistant["total_tokens"] is None
+
+
+def test_rule_based_reply_has_no_usage(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+    fake_llm["client"].fail = True
+
+    assistant = send_message(client, conversation["id"], "你好").json()["assistant_message"]
+    assert assistant["generated_by"] == "rules"
+    assert assistant["total_tokens"] is None
+
+
+def test_interrupted_stream_saves_no_usage(client, fake_llm):
+    register(client)
+    conversation = create_conversation(client)
+    fake_llm["client"].fail_after = True
+
+    events = read_events(stream_message(client, conversation["id"], "你好"))
+    assert events[-1][0] == "error"
+
+    history = chat_history(client, conversation["id"])
+    assert history[1]["content"] == "已收到 "
+    assert history[1]["total_tokens"] is None

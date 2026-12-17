@@ -103,6 +103,12 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "section_index": "INTEGER",
         "section_heading": "VARCHAR(60)",
     },
+    "chat_messages": {
+        # Token usage of a reply; NULL for rows written before it was recorded.
+        "prompt_tokens": "INTEGER",
+        "completion_tokens": "INTEGER",
+        "total_tokens": "INTEGER",
+    },
 }
 
 

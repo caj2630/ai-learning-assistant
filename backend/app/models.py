@@ -259,6 +259,12 @@ class ChatMessage(Base):
     generated_by: Mapped[str] = mapped_column(String(20), default="llm")
     # Knowledge-base snippets the reply was grounded on; [] when none were used.
     citations: Mapped[list] = mapped_column(JSON, default=list)
+    # What the provider billed for this reply. NULL when it reported nothing:
+    # rule-based replies, providers without usage, and every row written before
+    # this column existed.
+    prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    completion_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    total_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

@@ -155,6 +155,10 @@ export interface ChatMessage {
   content: string
   generated_by: 'llm' | 'rules'
   citations: Citation[]
+  /** Token usage of the reply; null when the provider reported none. */
+  prompt_tokens: number | null
+  completion_tokens: number | null
+  total_tokens: number | null
   created_at: string
 }
 

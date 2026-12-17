@@ -24,7 +24,7 @@ from ..models import (
 from ..schemas import ChatConversationOut, ChatMessageOut, ChatReplyOut, ChatSendIn
 from ..services.chat import build_context, fallback_reply
 from ..services.knowledge import build_reference_block, search
-from ..services.llm import LLMClient, LLMError, get_llm_client
+from ..services.llm import LLMClient, LLMError, TokenUsage, get_llm_client
 from ..services.stats import local_today
 
 router = APIRouter(tags=["chat"])
@@ -64,6 +64,17 @@ def _get_owned_conversation(
     if conversation is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
     return conversation
+
+
+def _usage_columns(usage: TokenUsage | None) -> dict:
+    """Token columns for a reply; unknown usage stays NULL rather than 0."""
+    if usage is None:
+        return {}
+    return {
+        "prompt_tokens": usage.prompt_tokens,
+        "completion_tokens": usage.completion_tokens,
+        "total_tokens": usage.total_tokens,
+    }
 
 
 def _title_from(content: str) -> str:
@@ -392,9 +403,11 @@ def send_message(
             references=references,
         )
         generated_by = "llm"
+        usage = llm.last_usage
     except LLMError:
         reply = fallback_reply(context)
         generated_by = "rules"
+        usage = None
         # A rule-based reply never used the snippets, so it cites nothing.
         citations = []
 
@@ -405,6 +418,7 @@ def send_message(
         content=reply,
         generated_by=generated_by,
         citations=citations,
+        **_usage_columns(usage),
     )
     db.add(assistant_message)
     db.flush()
@@ -477,6 +491,7 @@ def _persist_assistant(
     content: str,
     generated_by: str,
     citations: list[dict] | None = None,
+    usage: TokenUsage | None = None,
 ) -> dict:
     """Save the reply on its own session — the request session may be gone."""
     with SessionLocal() as session:
@@ -487,6 +502,7 @@ def _persist_assistant(
             content=content,
             generated_by=generated_by,
             citations=list(citations or []),
+            **_usage_columns(usage),
         )
         session.add(message)
         session.flush()
@@ -539,7 +555,14 @@ def _reply_events(
             return
 
         saved = _persist_assistant(
-            user_id, conversation_id, "".join(buffer), generated_by, used_citations
+            user_id,
+            conversation_id,
+            "".join(buffer),
+            generated_by,
+            used_citations,
+            # Only an LLM reply that ran to completion carries usage; a
+            # rule-based fallback or a broken stream reports none.
+            llm.last_usage if generated_by == "llm" else None,
         )
         finished = True
         yield _sse("done", {"assistant_message": saved})
@@ -548,7 +571,12 @@ def _reply_events(
         # instead of dropping it, and never write an empty assistant message.
         if not finished and buffer:
             _persist_assistant(
-                user_id, conversation_id, "".join(buffer), generated_by, used_citations
+                user_id,
+                conversation_id,
+                "".join(buffer),
+                generated_by,
+                used_citations,
+                llm.last_usage if generated_by == "llm" else None,
             )
 
 

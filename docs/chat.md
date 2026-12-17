@@ -79,6 +79,42 @@ curl -b cookies.txt http://localhost:8000/api/chat/context
 
 `generated_by` 为 `llm` 表示模型生成，`rules` 表示模型不可用时的规则兜底。
 
+## 消息时间与 token 用量
+
+每条消息都带 `created_at`（**无时区的 UTC**，如 `2026-12-17T08:03:52`）。前端必须按 UTC 解析——
+`new Date("2026-12-17T08:03:52")` 会被当成本地时间，差出一个时区偏移（见 `src/lib/datetime.ts`）。
+
+助手消息额外带三个 token 字段：
+
+```json
+{
+  "id": 12,
+  "role": "assistant",
+  "content": "…",
+  "generated_by": "llm",
+  "prompt_tokens": 120,
+  "completion_tokens": 45,
+  "total_tokens": 165,
+  "created_at": "2026-12-17T08:03:52"
+}
+```
+
+行为约定：
+
+- **取自供应商的 `usage`**：非流式读响应体里的 `usage`；流式在请求里带
+  `stream_options: {"include_usage": true}`，用量随最后一个 chunk 到达。
+- **供应商拒绝该字段时自动重试**：部分 OpenAI 兼容端点对未知字段返回 `400` / `422`，
+  此时会在**尚未推送任何内容**的前提下去掉该字段重发一次，回复照常流式返回，只是没有用量。
+- **未知就是 `null`，不是 `0`**：规则兜底回复、中断的流、不返回 `usage` 的供应商，
+  以及本列加入之前写入的历史消息，三个字段都是 `null`。
+- **用户消息恒为 `null`**：用量记的是这次回答花掉的 token，提问本身不计。
+- **落库**：用量随助手消息一起写入 `chat_messages`，刷新页面后仍在。
+  升级时由 `ensure_schema()` 幂等补 `prompt_tokens` / `completion_tokens` / `total_tokens` 三列。
+
+前端在气泡下方渲染一行元信息：时间（今天只显示 `HH:mm`，同年显示 `MM-DD HH:mm`，
+更早显示完整日期，悬停看完整时间）+ 用量（`165 tokens`，悬停看「输入 120 · 输出 45」）。
+没有用量时只显示时间。
+
 > 原 `DELETE /api/chat/messages`（清空该用户全部对话记录）已下线，调用返回 `404` / `405`；
 > 改为逐会话删除。
 
@@ -160,7 +196,7 @@ curl -b cookies.txt -N -X POST http://localhost:8000/api/chat/messages/stream \
 |---|---|---|---|
 | `meta` | 1 | `{"user_message": {...}}` | 用户消息已落库（带真实 id） |
 | `delta` | 0..N | `{"text": "增量内容"}` | 助手回复的增量片段 |
-| `done` | 1 | `{"assistant_message": {...}}` | 完整回复已落库（含 `generated_by`） |
+| `done` | 1 | `{"assistant_message": {...}}` | 完整回复已落库（含 `generated_by` 与 token 用量） |
 | `error` | 0..1 | `{"detail": "..."}` | 流开始后出错（此时已无法改状态码） |
 
 响应头固定带 `Cache-Control: no-cache` 与 `X-Accel-Buffering: no`。

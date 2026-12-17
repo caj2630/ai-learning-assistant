@@ -254,3 +254,36 @@ def test_preset_table_matches_the_spec():
     assert knowledge.SECTION_MAX_CHARS == 1200
     assert knowledge.PARENT_INJECT_MAX == 3
     assert knowledge.REFERENCE_MAX_CHARS == 3000
+
+
+def test_ensure_schema_adds_token_usage_columns_to_legacy_db():
+    """Replies written before usage was recorded keep NULL instead of 0."""
+    engine = _schema_engine(with_citations=True, with_conversation_id=True)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "INSERT INTO chat_messages "
+            "(id, user_id, conversation_id, role, content, generated_by, created_at, citations) "
+            "VALUES (1, 1, 7, 'assistant', '旧回复', 'llm', '2026-01-01 00:00:00', '[]')"
+        )
+
+    knowledge.ensure_schema(engine)
+
+    assert {"prompt_tokens", "completion_tokens", "total_tokens"} <= _columns(
+        engine, "chat_messages"
+    )
+    with engine.begin() as connection:
+        row = connection.exec_driver_sql(
+            "SELECT prompt_tokens, completion_tokens, total_tokens "
+            "FROM chat_messages WHERE id = 1"
+        ).one()
+    assert row == (None, None, None)
+
+
+def test_ensure_schema_adds_token_columns_once():
+    engine = _schema_engine(with_citations=True, with_conversation_id=True)
+
+    knowledge.ensure_schema(engine)
+    first = _columns(engine, "chat_messages")
+    knowledge.ensure_schema(engine)
+
+    assert _columns(engine, "chat_messages") == first

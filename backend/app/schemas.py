@@ -321,6 +321,11 @@ class ChatMessageOut(BaseModel):
     content: str
     generated_by: str
     citations: list[CitationOut] = []
+    # Token usage of the reply; all three are null when the provider reported
+    # none, so the UI can tell "no usage" from "zero tokens".
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
     created_at: datetime
 
     @field_validator("citations", mode="before")
