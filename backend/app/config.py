@@ -45,10 +45,13 @@ class Settings(BaseSettings):
     # How many previous messages are replayed to the model as conversation context.
     chat_history_limit: int = 20
     # Hard cap on stored chat messages per conversation; oldest are trimmed beyond this.
-    chat_message_cap: int = 200
+    # Never 0: an empty keep-list turns the trim into "delete every message", which
+    # silently empties a conversation and makes it a cleanup candidate.
+    chat_message_cap: int = Field(default=200, ge=1)
     # Hard cap on stored conversations per user; the least recently active one is
     # dropped (with its messages) when a new conversation pushes past this.
-    chat_conversation_cap: int = 50
+    # Never 0, for the same reason: the trim would drop every conversation.
+    chat_conversation_cap: int = Field(default=50, ge=1)
 
     # Knowledge base: import quotas and retrieval tuning.
     kb_max_file_bytes: int = 5 * 1024 * 1024

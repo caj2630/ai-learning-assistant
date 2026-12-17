@@ -8,7 +8,7 @@
 # 会话列表（按最后活跃倒序，默认最多 50 条）
 curl -b cookies.txt http://localhost:8000/api/chat/conversations
 
-# 新建空会话（标题为「新对话」）
+# 新建空会话（标题为「新对话」）；已存在空会话时复用它，不再新建
 curl -b cookies.txt -X POST http://localhost:8000/api/chat/conversations
 
 # 删除会话及其全部消息
@@ -28,6 +28,27 @@ curl -b cookies.txt -X DELETE http://localhost:8000/api/chat/conversations/3
 - **限流**：新建走 `RATE_LIMIT_CHAT`（默认 `20/minute`），删除走 `RATE_LIMIT_DEFAULT`
   （默认 `120/minute`）；超限返回 `429` 且不产生任何会话或消息变更。
 - **隔离**：会话与其消息都按 `user_id` 过滤，删除账号时随 `users` 级联删除。
+
+### 新建会话是幂等的
+
+连点「新建对话」不会堆出一串空会话——同一时刻一个用户最多只有一个**空会话**（不含任何消息）。
+
+```bash
+# 第一次：真的创建，返回 201
+curl -b cookies.txt -X POST http://localhost:8000/api/chat/conversations
+# 第二次：复用同一个会话，返回 200，id 与第一次相同
+curl -b cookies.txt -X POST http://localhost:8000/api/chat/conversations
+```
+
+- **判据是「不含任何消息」，不是标题**。标题只是「尚未命名」的标记：首条消息规整后为空时会回退到
+  默认值，所以存在「有消息但标题仍是『新对话』」的会话，按标题判断会误删它的真实消息。
+- **复用哪一个**：存在多个空会话时取最近活跃的那个（`updated_at` 倒序），创建时间与最后活跃时间都不改。
+- **复用时清理其余空会话**：除被复用的那个，其余空会话连同记录一并删除（空会话没有消息，不丢数据）。
+  清理是单条 `DELETE ... WHERE NOT EXISTS` 语句，判据与删除在同一条语句内求值——并发请求在两者之间
+  提交的消息不会被误删。含消息的会话一律不受影响。
+- **复用不触发会话上限裁剪**：会话数没有增加，不会因此删掉任何有内容的会话。
+- **清理只在新建接口触发**：列表查询与发送消息都不会删会话，所以存量空会话要等下次调用新建接口才收敛。
+- **状态码**：创建返回 `201`，复用返回 `200`；响应体结构一致。
 
 ## 消息接口
 
@@ -190,6 +211,8 @@ location /api/chat/ {
 
 最近 `CHAT_HISTORY_LIMIT`（默认 20）条消息作为多轮上下文回放，**只取当前会话**；
 单个会话最多保留 `CHAT_MESSAGE_CAP`（默认 200）条，超出后自动裁掉该会话最旧的。
+`CHAT_MESSAGE_CAP` 与 `CHAT_CONVERSATION_CAP` 的下界都是 1——配成 `0` 时裁剪会退化成
+「删光该会话全部消息 / 删光全部会话」，启动时会被配置校验拒绝。
 
 ## 配置
 
@@ -197,8 +220,8 @@ location /api/chat/ {
 |---|---|
 | `LLM_CHAT_MODEL` | 对话用模型 |
 | `CHAT_HISTORY_LIMIT` | 回放给模型的历史条数（当前会话内） |
-| `CHAT_MESSAGE_CAP` | 单会话消息存储上限 |
-| `CHAT_CONVERSATION_CAP` | 单用户会话数量上限，默认 50 |
+| `CHAT_MESSAGE_CAP` | 单会话消息存储上限，最小 1 |
+| `CHAT_CONVERSATION_CAP` | 单用户会话数量上限，默认 50，最小 1 |
 | `RATE_LIMIT_CHAT` | 发送与新建会话接口限流，默认 `20/minute` |
 | `RATE_LIMIT_DEFAULT` | 删除会话接口限流，默认 `120/minute` |
 

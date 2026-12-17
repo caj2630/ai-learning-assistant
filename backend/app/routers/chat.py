@@ -6,7 +6,7 @@ from collections.abc import Iterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, delete, exists, func, select, update
 from sqlalchemy.orm import Session as OrmSession
 
 from ..config import get_settings
@@ -75,6 +75,46 @@ def _title_from(content: str) -> str:
     cleaned = "".join(char if char.isprintable() else " " for char in content)
     cleaned = " ".join(cleaned.split())
     return cleaned[:CONVERSATION_TITLE_MAX] or CONVERSATION_TITLE_DEFAULT
+
+
+def _has_message() -> ColumnElement[bool]:
+    """Correlated test: does this conversation hold at least one message?"""
+    return exists().where(ChatMessage.conversation_id == ChatConversation.id)
+
+
+def _latest_empty_conversation(db: OrmSession, user_id: int) -> ChatConversation | None:
+    """The most recently active conversation of this user that holds no messages.
+
+    Emptiness is decided by the absence of messages, never by the title: a
+    title stays at its default when the first message normalises to nothing,
+    and treating such a conversation as empty would either splice a new topic
+    onto its context or delete its real messages during cleanup.
+    """
+    return db.scalar(
+        select(ChatConversation)
+        .where(ChatConversation.user_id == user_id, ~_has_message())
+        .order_by(ChatConversation.updated_at.desc(), ChatConversation.id.desc())
+        .limit(1)
+    )
+
+
+def _drop_other_empty_conversations(db: OrmSession, user_id: int, keep_id: int) -> int:
+    """Delete this user's other conversations that hold no messages.
+
+    One statement on purpose: the emptiness test and the delete are evaluated
+    together, so a message committed by a concurrent request in between cannot
+    be lost. Fetching the ids first and deleting them afterwards leaves exactly
+    that window open — and a separate ``DELETE FROM chat_messages`` would then
+    remove a message that was real all along.
+    """
+    result = db.execute(
+        delete(ChatConversation).where(
+            ChatConversation.user_id == user_id,
+            ChatConversation.id != keep_id,
+            ~_has_message(),
+        )
+    )
+    return result.rowcount or 0
 
 
 def _touch_conversation(
@@ -169,9 +209,34 @@ def list_conversations(
 @limiter.limit(CHAT_LIMIT)
 def create_conversation(
     request: Request,
+    response: Response,
     user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
 ) -> ChatConversationOut:
+    """Create an empty conversation — or hand back the one that already exists.
+
+    Idempotent: a user keeps at most one conversation without messages, so
+    "new chat" never piles up identical entries. Reusing returns 200, creating
+    returns 201.
+    """
+    reusable = _latest_empty_conversation(db, user.id)
+    if reusable is not None:
+        # Nothing was created, so the status code must not claim otherwise.
+        response.status_code = status.HTTP_200_OK
+        removed = _drop_other_empty_conversations(db, user.id, reusable.id)
+        db.commit()
+        if removed:
+            logger.info(
+                "复用空会话 %s，顺带清理其余 %d 个空会话", reusable.id, removed
+            )
+        return ChatConversationOut(
+            id=reusable.id,
+            title=reusable.title,
+            message_count=0,
+            created_at=reusable.created_at,
+            updated_at=reusable.updated_at,
+        )
+
     now = utcnow()
     conversation = ChatConversation(
         user_id=user.id,
@@ -181,6 +246,8 @@ def create_conversation(
     )
     db.add(conversation)
     db.flush()
+    # Only a genuinely new conversation can push the user past the cap; reuse
+    # leaves the count unchanged and must never cost an existing conversation.
     _trim_conversations(db, user.id)
     db.commit()
     db.refresh(conversation)

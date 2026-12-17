@@ -3,9 +3,10 @@
 import json
 from datetime import datetime
 
-from sqlalchemy import func, select
+import pytest
+from sqlalchemy import event, func, select
 
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.models import ChatConversation, ChatMessage, User
 from app.routers import chat as chat_router
 from app.routers.chat import _reply_events
@@ -18,6 +19,7 @@ from tests.utils import (
     create_exam,
     create_subject,
     create_task,
+    insert_conversation,
     login,
     register,
     send_message,
@@ -123,7 +125,7 @@ def test_conversation_list_is_empty_without_conversations(client):
 def test_conversation_list_carries_message_count(client, fake_llm):
     register(client)
     first = create_conversation(client)
-    second = create_conversation(client)
+    second = insert_conversation(client)
     send_message(client, first["id"], "第一问")
 
     listed = client.get("/api/chat/conversations").json()
@@ -135,7 +137,7 @@ def test_conversation_list_carries_message_count(client, fake_llm):
 def test_conversation_list_honours_limit(client):
     register(client)
     for _ in range(3):
-        create_conversation(client)
+        insert_conversation(client)
 
     assert len(client.get("/api/chat/conversations").json()) == 3
     assert len(client.get("/api/chat/conversations?limit=2").json()) == 2
@@ -193,9 +195,12 @@ def test_conversation_cap_drops_the_least_recently_active(client, fake_llm, monk
     monkeypatch.setattr(chat_router.settings, "chat_conversation_cap", 2)
 
     first = create_conversation(client)
-    second = create_conversation(client)
+    second = insert_conversation(client)
+    send_message(client, second["id"], "第二个会话")
     send_message(client, first["id"], "让第一个会话重新活跃")
 
+    # Both existing conversations hold messages, so there is no empty one to
+    # reuse and this call really creates — which is what pushes past the cap.
     third = create_conversation(client)
 
     ids = [item["id"] for item in client.get("/api/chat/conversations").json()]
@@ -213,11 +218,15 @@ def test_conversation_cap_drops_the_least_recently_active(client, fake_llm, monk
 
 def test_create_conversation_is_rate_limited(client):
     register(client)
-    for _ in range(20):
-        assert client.post("/api/chat/conversations").status_code == 201
+    statuses = [
+        client.post("/api/chat/conversations").status_code for _ in range(20)
+    ]
+    assert statuses[0] == 201
+    assert set(statuses[1:]) == {200}
 
     assert client.post("/api/chat/conversations").status_code == 429
-    assert len(client.get("/api/chat/conversations?limit=200").json()) == 20
+    # Every call after the first reused the same empty conversation.
+    assert len(client.get("/api/chat/conversations?limit=200").json()) == 1
 
 
 def test_delete_conversation_is_rate_limited(client):
@@ -226,6 +235,217 @@ def test_delete_conversation_is_rate_limited(client):
         assert client.delete("/api/chat/conversations/999").status_code == 404
 
     assert client.delete("/api/chat/conversations/999").status_code == 429
+
+
+# ------------------------------------------------------- idempotent conversation creation
+
+
+def _message_count(client, conversation_id: int) -> int:
+    return client.get(
+        "/api/chat/messages", params={"conversation_id": conversation_id}
+    ).status_code
+
+
+def _listed_ids(client) -> list[int]:
+    return [item["id"] for item in client.get("/api/chat/conversations").json()]
+
+
+def _insert_message(conversation_id: int, content: str = "并发写入") -> None:
+    """Write a message straight into the database, as a concurrent request would."""
+    with SessionLocal() as session:
+        conversation = session.get(ChatConversation, conversation_id)
+        session.add(
+            ChatMessage(
+                user_id=conversation.user_id,
+                conversation_id=conversation_id,
+                role="user",
+                content=content,
+            )
+        )
+        session.commit()
+
+
+def test_new_conversation_is_idempotent(client):
+    register(client)
+    first = client.post("/api/chat/conversations")
+    second = client.post("/api/chat/conversations")
+    third = client.post("/api/chat/conversations")
+
+    assert first.status_code == 201
+    assert second.status_code == 200
+    assert third.status_code == 200
+    assert first.json()["id"] == second.json()["id"] == third.json()["id"]
+    assert _listed_ids(client) == [first.json()["id"]]
+
+
+def test_reuse_keeps_the_original_timestamps(client):
+    register(client)
+    created = create_conversation(client)
+    reused = create_conversation(client)
+
+    assert reused["id"] == created["id"]
+    assert reused["created_at"] == created["created_at"]
+    assert reused["updated_at"] == created["updated_at"]
+
+
+def test_reuse_drops_the_other_empty_conversations(client):
+    register(client)
+    oldest = insert_conversation(client)
+    middle = insert_conversation(client)
+    newest = insert_conversation(client)
+
+    reused = create_conversation(client)
+
+    # The most recently active empty conversation wins; the rest are gone.
+    assert reused["id"] == newest["id"]
+    assert _listed_ids(client) == [newest["id"]]
+    assert _message_count(client, oldest["id"]) == 404
+    assert _message_count(client, middle["id"]) == 404
+    assert _message_count(client, newest["id"]) == 200
+
+
+def test_conversations_with_messages_are_never_cleaned_up(client, fake_llm):
+    register(client)
+    with_messages = create_conversation(client)
+    send_message(client, with_messages["id"], "第一个有内容的问题")
+    other = insert_conversation(client)
+    send_message(client, other["id"], "第二个有内容的问题")
+    empty = insert_conversation(client)
+
+    before = {item["id"]: item for item in client.get("/api/chat/conversations").json()}
+    reused = create_conversation(client)
+    after = {item["id"]: item for item in client.get("/api/chat/conversations").json()}
+
+    assert reused["id"] == empty["id"]
+    for conversation_id in (with_messages["id"], other["id"]):
+        assert after[conversation_id] == before[conversation_id]
+    assert [m["content"] for m in chat_history(client, with_messages["id"])][0] == (
+        "第一个有内容的问题"
+    )
+    assert [m["content"] for m in chat_history(client, other["id"])][0] == (
+        "第二个有内容的问题"
+    )
+    assert _listed_ids(client) == sorted(
+        [with_messages["id"], other["id"], empty["id"]], reverse=True
+    )
+
+
+def test_conversation_stops_being_empty_once_it_has_a_message(client, fake_llm):
+    register(client)
+    filled = create_conversation(client)
+    send_message(client, filled["id"], "已经聊过了")
+
+    fresh = create_conversation(client)
+
+    assert fresh["id"] != filled["id"]
+    assert _message_count(client, filled["id"]) == 200
+    assert len(chat_history(client, filled["id"])) == 2
+    assert chat_history(client, fresh["id"]) == []
+
+
+def test_emptiness_ignores_the_title(client):
+    """A conversation holding messages is not empty, whatever its title says."""
+    register(client)
+    default_titled = insert_conversation(client)
+    _insert_message(default_titled["id"], "标题仍是默认值的一条消息")
+
+    reused = create_conversation(client)
+
+    assert reused["id"] != default_titled["id"]
+    assert _message_count(client, default_titled["id"]) == 200
+    assert [m["content"] for m in chat_history(client, default_titled["id"])] == [
+        "标题仍是默认值的一条消息"
+    ]
+
+
+def test_cleanup_keeps_a_conversation_that_gained_a_message(client):
+    """Cleanup must re-check emptiness inside the delete, not reuse an earlier read.
+
+    A message committed right before the delete statement runs has to survive.
+    An implementation that looks the empty conversations up first and deletes
+    those ids afterwards loses it.
+    """
+    register(client)
+    survivor = insert_conversation(client)
+    doomed = insert_conversation(client)
+    injected = {"done": False}
+
+    def commit_before_delete(conn, cursor, statement, parameters, context, executemany):
+        if injected["done"] or not statement.lstrip().upper().startswith("DELETE"):
+            return
+        injected["done"] = True
+        _insert_message(survivor["id"], "删除语句执行之前提交的消息")
+
+    event.listen(engine, "before_cursor_execute", commit_before_delete)
+    try:
+        reused = create_conversation(client)
+    finally:
+        event.remove(engine, "before_cursor_execute", commit_before_delete)
+
+    assert injected["done"], "删除语句没有执行，注入点失效"
+    assert reused["id"] == doomed["id"]
+    assert _message_count(client, survivor["id"]) == 200
+    assert [m["content"] for m in chat_history(client, survivor["id"])] == [
+        "删除语句执行之前提交的消息"
+    ]
+
+
+def test_reuse_never_trims_conversations(client, fake_llm, monkeypatch):
+    register(client)
+    monkeypatch.setattr(chat_router.settings, "chat_conversation_cap", 2)
+
+    kept = create_conversation(client)
+    send_message(client, kept["id"], "有内容的会话不能被裁掉")
+    empty = insert_conversation(client)
+
+    reused = create_conversation(client)
+
+    assert reused["id"] == empty["id"]
+    assert sorted(_listed_ids(client)) == sorted([kept["id"], empty["id"]])
+    assert len(chat_history(client, kept["id"])) == 2
+
+
+def test_cleanup_is_scoped_to_the_caller(client):
+    register(client, email="a@example.com")
+    mine = insert_conversation(client)
+    client.post("/api/auth/logout")
+
+    register(client, email="b@example.com")
+    theirs = insert_conversation(client)
+    client.post("/api/auth/logout")
+
+    assert login(client, email="a@example.com").status_code == 200
+    create_conversation(client)
+
+    client.post("/api/auth/logout")
+    assert login(client, email="b@example.com").status_code == 200
+    assert _listed_ids(client) == [theirs["id"]]
+
+    client.post("/api/auth/logout")
+    assert login(client, email="a@example.com").status_code == 200
+    assert mine["id"] in _listed_ids(client)
+
+
+def test_anonymous_new_conversation_changes_nothing(client):
+    register(client)
+    existing = insert_conversation(client)
+    client.post("/api/auth/logout")
+
+    assert client.post("/api/chat/conversations").status_code == 401
+
+    assert login(client, email="a@example.com").status_code == 200
+    assert _listed_ids(client) == [existing["id"]]
+
+
+def test_message_cap_below_one_is_rejected():
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(chat_message_cap=0)
+    with pytest.raises(ValidationError):
+        Settings(chat_conversation_cap=0)
 
 
 # --------------------------------------------------------------------------- titles
@@ -264,7 +484,7 @@ def test_long_first_message_is_truncated_in_the_title(client, fake_llm):
 def test_new_message_moves_a_conversation_to_the_top(client, fake_llm):
     register(client)
     first = create_conversation(client)
-    second = create_conversation(client)
+    second = insert_conversation(client)
     assert [c["id"] for c in client.get("/api/chat/conversations").json()] == [
         second["id"],
         first["id"],
@@ -335,7 +555,7 @@ def test_send_to_another_users_conversation_is_404(client, fake_llm):
 def test_history_is_scoped_to_one_conversation(client, fake_llm):
     register(client)
     first = create_conversation(client)
-    second = create_conversation(client)
+    second = insert_conversation(client)
     send_message(client, first["id"], "第一个会话的问题")
     send_message(client, second["id"], "第二个会话的问题")
 
@@ -374,7 +594,7 @@ def test_message_cap_trims_only_the_current_conversation(
     register(client)
     monkeypatch.setattr(chat_router.settings, "chat_message_cap", 2)
     first = create_conversation(client)
-    second = create_conversation(client)
+    second = insert_conversation(client)
 
     send_message(client, first["id"], "一")
     send_message(client, second["id"], "别的会话")

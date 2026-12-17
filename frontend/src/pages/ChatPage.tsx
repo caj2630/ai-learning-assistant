@@ -127,11 +127,13 @@ export function ChatPage() {
     mutationFn: () =>
       api<ChatConversation>('/api/chat/conversations', { method: 'POST' }),
     onSuccess: (created) => {
-      queryClient.setQueryData<ChatConversation[]>(
-        ['chat', 'conversations'],
-        (old) => [created, ...(old ?? []).filter((item) => item.id !== created.id)],
-      )
+      // The endpoint is idempotent: it hands back the empty conversation that
+      // already exists and deletes the other empty ones. The cached list can no
+      // longer be trusted, so let the server supply the authoritative one —
+      // patching it here would leave entries that now 404.
       selectConversation(created.id)
+      void queryClient.invalidateQueries({ queryKey: ['chat', 'conversations'] })
+      queryClient.removeQueries({ queryKey: ['chat', 'messages'] })
     },
   })
 
