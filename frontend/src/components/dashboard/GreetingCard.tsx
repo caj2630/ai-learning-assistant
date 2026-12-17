@@ -1,5 +1,5 @@
 import { Card } from '../ui'
-import type { TodayOverview } from '../../types'
+import type { TodayOverview, Weather } from '../../types'
 
 function greetingByHour(): string {
   const hour = new Date().getHours()
@@ -10,16 +10,63 @@ function greetingByHour(): string {
   return '晚上好'
 }
 
-export function GreetingCard({ displayName, today }: { displayName: string; today?: TodayOverview }) {
+// 后端返回 WMO 天气码映射后的图标标识，这里映射为 emoji，避免引入图标库。
+const WEATHER_ICONS: Record<string, string> = {
+  sunny: '☀️',
+  'mostly-sunny': '🌤️',
+  'partly-cloudy': '⛅',
+  cloudy: '☁️',
+  fog: '🌫️',
+  drizzle: '🌦️',
+  rain: '🌧️',
+  showers: '🌦️',
+  snow: '❄️',
+  thunderstorm: '⛈️',
+  unknown: '🌡️',
+}
+
+function WeatherBadge({ weather }: { weather?: Weather }) {
+  // 加载中、失败或降级数据都渲染为轻量占位，不影响问候语与进度条。
+  if (!weather || !weather.available || weather.temperature === null) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-slate-50 px-2.5 py-1 text-xs text-slate-400">
+        🌡️ 天气暂不可用
+      </span>
+    )
+  }
+
+  const icon = WEATHER_ICONS[weather.icon] ?? WEATHER_ICONS.unknown
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-1 text-xs text-slate-600">
+      <span aria-hidden className="text-sm leading-none">{icon}</span>
+      <span className="font-medium">{weather.city}</span>
+      <span>{weather.temperature.toFixed(1)}°C</span>
+      <span className="text-slate-500">{weather.description}</span>
+    </span>
+  )
+}
+
+export function GreetingCard({
+  displayName,
+  today,
+  weather,
+}: {
+  displayName: string
+  today?: TodayOverview
+  weather?: Weather
+}) {
   const total = today?.total ?? 0
   const completed = today?.completed ?? 0
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0
 
   return (
     <Card className="flex h-full flex-col">
-      <h1 className="text-xl font-semibold text-slate-900">
-        {greetingByHour()}，{displayName} 👋
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <h1 className="text-xl font-semibold text-slate-900">
+          {greetingByHour()}，{displayName} 👋
+        </h1>
+        <WeatherBadge weather={weather} />
+      </div>
 
       <div className="mt-auto pt-5">
         <div className="flex items-center justify-between text-xs text-slate-500">

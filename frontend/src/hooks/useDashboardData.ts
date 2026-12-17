@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api'
+import { api, fetchWeather } from '../api'
 import type { Dashboard, Exam, Plan, PlanTask, Recommendation } from '../types'
 
 export interface TodayTask extends PlanTask {
@@ -43,6 +43,15 @@ export function useDashboardData() {
   const recommendationQuery = useQuery({
     queryKey: ['recommendations', 'today'],
     queryFn: () => api<Recommendation>('/api/recommendations/today'),
+  })
+
+  // 天气为增强信息，独立查询：失败或加载中均不阻塞看板主数据。
+  // staleTime 与后端缓存 TTL 对齐，避免短时间内重复请求。
+  const weatherQuery = useQuery({
+    queryKey: ['weather'],
+    queryFn: fetchWeather,
+    staleTime: 10 * 60 * 1000,
+    retry: 1,
   })
 
   // 「今天」由后端按用户时区判定，前端不持有时区逻辑：
@@ -126,6 +135,7 @@ export function useDashboardData() {
     recommendation: recommendationQuery.data,
     recommendationError: recommendationQuery.error,
     isRecommendationLoading: recommendationQuery.isLoading,
+    weather: weatherQuery.data,
     toggleTask,
     addTodayTask,
     adoptRecommendation,

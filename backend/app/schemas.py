@@ -296,6 +296,17 @@ class DashboardOut(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Weather (dashboard greeting card)
+# ---------------------------------------------------------------------------
+class WeatherOut(BaseModel):
+    city: str
+    temperature: float | None
+    description: str
+    icon: str
+    available: bool
+
+
+# ---------------------------------------------------------------------------
 # AI chat
 # ---------------------------------------------------------------------------
 class CitationOut(BaseModel):

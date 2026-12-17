@@ -108,6 +108,14 @@ export interface TodayOverview {
   recommendation_count: number
 }
 
+export interface Weather {
+  city: string
+  temperature: number | null
+  description: string
+  icon: string
+  available: boolean
+}
+
 export interface SubjectProgress {
   subject_id: number
   name: string

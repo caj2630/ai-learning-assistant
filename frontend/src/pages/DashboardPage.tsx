@@ -28,6 +28,7 @@ export function DashboardPage() {
     recommendation,
     recommendationError,
     isRecommendationLoading,
+    weather,
     toggleTask,
     addTodayTask,
     adoptRecommendation,
@@ -47,7 +48,7 @@ export function DashboardPage() {
         {/* 中间主区：双列卡片 */}
         <div className="min-w-0 flex-1 space-y-4">
           <div className="grid gap-4 lg:grid-cols-2">
-            <GreetingCard displayName={displayName} today={dashboard?.today} />
+            <GreetingCard displayName={displayName} today={dashboard?.today} weather={weather} />
             <MetricTiles
               weekMinutes={dashboard?.week_minutes ?? 0}
               streakDays={dashboard?.streak_days ?? 0}

@@ -20,7 +20,7 @@ from .jobs.daily_practice import run_daily_practice
 from .jobs.nightly import run_nightly, seconds_until_next_run
 from .jobs.reminders import run_reminders
 from .limiter import limiter
-from .routers import auth, chat, daily, dashboard, exams, knowledge, logs, recommendations
+from .routers import auth, chat, daily, dashboard, exams, knowledge, logs, recommendations, weather
 from .routers import settings as settings_router
 from .services.knowledge import ensure_schema
 
@@ -150,6 +150,7 @@ app.include_router(chat.router, prefix="/api")
 app.include_router(knowledge.router, prefix="/api")
 app.include_router(daily.router, prefix="/api")
 app.include_router(settings_router.router, prefix="/api")
+app.include_router(weather.router, prefix="/api")
 
 
 def _mount_frontend() -> None:

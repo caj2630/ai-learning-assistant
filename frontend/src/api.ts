@@ -1,4 +1,4 @@
-import type { DailyPracticeList } from './types'
+import type { DailyPracticeList, Weather } from './types'
 
 const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/+$/, '') ??
@@ -98,6 +98,11 @@ export async function apiUpload<T>(path: string, formData: FormData): Promise<T>
 /** 按学习目标分组的今日每日一练；缺失目标会在请求时由后端补生成。 */
 export function fetchDailyPractice(): Promise<DailyPracticeList> {
   return api<DailyPracticeList>('/api/daily/practice')
+}
+
+/** 问候卡当前天气；外部服务故障时后端返回降级对象而非报错。 */
+export function fetchWeather(): Promise<Weather> {
+  return api<Weather>('/api/weather')
 }
 
 export interface SseEvent {

@@ -91,6 +91,13 @@ class Settings(BaseSettings):
     # Maximum number of active learning goals (exams) covered per user per day.
     daily_practice_max_goals: int = 3
 
+    # Dashboard greeting-card weather (Open-Meteo, no API key required).
+    weather_city: str = "长沙"
+    weather_latitude: float = 28.2282
+    weather_longitude: float = 112.9388
+    weather_cache_ttl_seconds: int = Field(default=600, ge=0)
+    weather_timeout_seconds: float = Field(default=5.0, gt=0)
+
     sentry_dsn: str = ""
 
     @property
